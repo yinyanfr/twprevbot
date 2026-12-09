@@ -2,31 +2,24 @@ import { rm } from "node:fs/promises";
 import { Bot, type Context, InputFile } from "grammy";
 import { autoRetry } from "@grammyjs/auto-retry";
 import { loadConfig } from "./configs/index.js";
-import {
-  cleanupStaleBilibiliTempDirs,
-  fetchBilibiliPreview,
-  fetchTwitterThread,
-} from "./services/index.js";
+import { fetchTwitterThread } from "./services/fx-twitter.js";
 import {
   buildInlineResult,
   buildAppendedMessage,
   buildTelegramPreview,
-  ActiveBilibiliRequests,
-  extractBilibiliUrls,
   extractTweetUrls,
   getUploadedMediaFallbackTypes,
   logger,
   normalizeThreadResponse,
-  SerialTaskQueue,
   sendTelegramMediaBatches,
   startRepeatingChatAction,
 } from "./libs/index.js";
 import { sendTelegramAlbum } from "./libs/telegram-media-batches.js";
-import type {
-  BilibiliUrl,
-  PreviewPost,
-  TelegramMediaGroupItem,
-} from "./libs/index.js";
+import {
+  shouldUseCarousel,
+  sendTelegramCarousel,
+} from "./libs/telegram-carousel.js";
+import type { PreviewPost, TelegramMediaGroupItem } from "./libs/index.js";
 
 type SentMessage = {
   replyMessageId: number;
@@ -57,13 +50,6 @@ const TELEGRAM_RETRY_OPTIONS = {
 };
 const MEDIA_DOWNLOAD_TIMEOUT_MS = 30_000;
 const MEMORY_LOG_INTERVAL_MS = 60 * 60 * 1000;
-const activeBilibiliRequests = new ActiveBilibiliRequests(2);
-const bilibiliTaskQueue = new SerialTaskQueue();
-
-type AcceptedBilibiliUrl = {
-  url: BilibiliUrl;
-  release: () => void;
-};
 
 bot.api.config.use(autoRetry(TELEGRAM_RETRY_OPTIONS));
 
@@ -72,31 +58,11 @@ startMemoryMetricsLogging();
 bot.on("message:text", (ctx) => {
   const text = ctx.message.text;
   const tweetUrls = extractTweetUrls(text);
-  const bilibiliUrls: AcceptedBilibiliUrl[] = [];
-
-  for (const url of extractBilibiliUrls(text)) {
-    const result = activeBilibiliRequests.acquire(ctx.chat.id, url);
-
-    if (result.kind === "accepted") {
-      bilibiliUrls.push({ url, release: result.release });
-      continue;
-    }
-
-    if (result.kind === "duplicate") {
-      if (result.shouldNotify) {
-        void replyToSourceMessage(ctx, "该链接正在处理中，请稍候。", url.url);
-      }
-      continue;
-    }
-
-    void replyToSourceMessage(ctx, "当前任务较多，请稍后再试。", url.url);
-  }
-
-  if (tweetUrls.length === 0 && bilibiliUrls.length === 0) {
+  if (tweetUrls.length === 0) {
     return;
   }
 
-  void processMessageText(ctx, tweetUrls, bilibiliUrls).catch((error) => {
+  void processMessageText(ctx, tweetUrls).catch((error) => {
     logger.error(
       { err: error, messageId: ctx.message.message_id },
       "Failed to process message text",
@@ -107,7 +73,6 @@ bot.on("message:text", (ctx) => {
 async function processMessageText(
   ctx: Context & { message: { message_id: number } },
   tweetUrls: ReturnType<typeof extractTweetUrls>,
-  bilibiliUrls: AcceptedBilibiliUrl[],
 ): Promise<void> {
   const stopChatAction = startRepeatingChatAction(
     () => ctx.replyWithChatAction("typing"),
@@ -119,11 +84,6 @@ async function processMessageText(
         );
       },
     },
-  );
-  const bilibiliTasks = bilibiliUrls.map((bilibiliRequest) =>
-    bilibiliTaskQueue
-      .run(() => processBilibiliRequest(ctx, bilibiliRequest.url))
-      .finally(bilibiliRequest.release),
   );
 
   try {
@@ -175,68 +135,22 @@ async function processMessageText(
         );
       }
     }
-
-    await Promise.all(bilibiliTasks);
   } finally {
-    await Promise.allSettled(bilibiliTasks);
     stopChatAction();
-    for (const bilibiliRequest of bilibiliUrls) {
-      bilibiliRequest.release();
-    }
-  }
-}
-
-async function processBilibiliRequest(
-  ctx: Context & { message: { message_id: number } },
-  bilibiliUrl: BilibiliUrl,
-): Promise<void> {
-  try {
-    const post = await fetchBilibiliPreview(bilibiliUrl, fetch, {
-      ...(config.bilibiliCookieFile !== undefined
-        ? { cookieFile: config.bilibiliCookieFile }
-        : {}),
-      ...(config.ffmpegPath !== undefined
-        ? { ffmpegPath: config.ffmpegPath }
-        : {}),
-      telegramLocalMode: config.telegramLocalMode,
-    });
-
-    if (post === null) {
-      return;
-    }
-
-    try {
-      await sendPreview(ctx, post, ctx.message.message_id);
-    } finally {
-      await cleanupPreviewFiles(post);
-    }
-  } catch (error) {
-    logger.error(
-      { err: error, bilibiliUrl: bilibiliUrl.url },
-      "Failed to process bilibili video",
-    );
-    await replyToSourceMessage(
-      ctx,
-      `读取失败：${bilibiliUrl.url}`,
-      bilibiliUrl.url,
-    );
   }
 }
 
 async function replyToSourceMessage(
   ctx: Context & { message: { message_id: number } },
   message: string,
-  bilibiliUrl: string,
+  sourceUrl: string,
 ): Promise<void> {
   try {
     await ctx.reply(message, {
       reply_parameters: { message_id: ctx.message.message_id },
     });
   } catch (error) {
-    logger.warn(
-      { err: error, bilibiliUrl },
-      "Failed to send Bilibili request status",
-    );
+    logger.warn({ err: error, sourceUrl }, "Failed to send request status");
   }
 }
 
@@ -299,6 +213,28 @@ async function sendPreview(
           content: { kind: "text", html: preview.html, text: preview.text },
         },
       };
+    }
+  }
+
+  if (shouldUseCarousel(preview.media)) {
+    try {
+      const message = await sendTelegramCarousel(preview, (richMessage) =>
+        ctx.api.sendRichMessage(ctx.chatId!, richMessage, {
+          reply_parameters: { message_id: replyToMessageId },
+        }),
+      );
+      // Rich messages are not captions. Further thread posts get their own reply
+      // rather than editing the carousel and risking removal of its attachments.
+      return { replyMessageId: message.message_id };
+    } catch (error) {
+      logger.warn(
+        { err: error, tweetUrl: post.url },
+        "Failed to send carousel",
+      );
+      const message = await ctx.reply(preview.text || post.url, {
+        reply_parameters: { message_id: replyToMessageId },
+      });
+      return { replyMessageId: message.message_id };
     }
   }
 
@@ -904,12 +840,6 @@ function startMemoryMetricsLogging(): void {
   }, MEMORY_LOG_INTERVAL_MS);
 
   timer.unref();
-}
-
-try {
-  await cleanupStaleBilibiliTempDirs();
-} catch (error) {
-  logger.warn({ err: error }, "Failed to clean up stale Bilibili temp files");
 }
 
 await bot.start({

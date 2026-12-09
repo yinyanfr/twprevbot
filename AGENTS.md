@@ -27,16 +27,25 @@ docker compose up -d --build # production runtime (no PM2)
   - `libs/html.ts` — Telegram HTML formatting helpers
   - `libs/telegram-preview.ts` — build send payloads (text / mediaGroup)
   - `libs/telegram-media-batches.ts` — ordered batches of at most 10, document separation, sequential sends and reply chaining
+  - `libs/telegram-carousel.ts` — native rich-message slideshows for tweets with more than 4 photos
   - `libs/telegram-inline.ts` — build inline query results (article/photo/video)
   - `app.ts` — bot wiring and runtime
 - Tweets can contain up to 20 media; preserve API order and never truncate.
+  More than 4 photos use one native rich-message slideshow, with documents
+  outside slide groups in order. Do not edit carousel captions; follow-up posts
+  reply to the rich message. Other previews use the album rules below.
   Telegram albums allow 2–10 items. Send trailing singletons separately, keep
   documents out of photo/video albums, and caption only the first batch.
   Reply chains continue from the last batch; caption append targets stay on the first.
-- Bilibili uses native view/playurl APIs, bounded streaming downloads and one
-  ffmpeg stream-copy merge, not yt-dlp. Keep its FIFO queue and request limits.
+- Bilibili is disabled in the running bot: do not import its service, register
+  handlers, schedule cleanup or mount its cookies in production. Standalone code
+  and tests remain, including native APIs, bounded downloads, stream-copy merge,
+  FIFO queue and request limits.
 - Production uses Git (`yt`) and Docker Compose in
   `/etc/docker/containers/twprevbot`; see `DEPLOYMENT.md`. No PM2 or SCP source updates.
+  Compose runs only the bot, using external network `telegram-api`. The shared
+  API stack and persistent data live in `/etc/docker/containers/telegram-bot-api`;
+  API restarts affect nyarbot and keepy too.
 - Tests in `src/tests/` (`*.test.ts`) use `node:test` + `node:assert/strict`. Run via `npm test`.
 
 ## Environment

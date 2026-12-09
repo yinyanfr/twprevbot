@@ -1,5 +1,23 @@
 # Changelog
 
+## 2026-12-09
+
+### Changed
+
+- Move the shared Telegram Bot API into an independent server Compose stack,
+  upgrade to 10.5 pinned by manifest digest, and migrate its persistent data.
+  Connect twprevbot, nyarbot and keepy via the external `telegram-api` network.
+  This project's Compose now runs only the bot.
+- Use native rich-message slideshows for tweets with more than 4 photos,
+  preserving all 20 media, order, alt text and spoilers. Retry explicit CDN-fetch
+  failures with bounded uploads and preserve the existing X CDN size fallbacks.
+- Disconnect Bilibili message handling, queues and startup cleanup from the bot;
+  retain standalone services and tests, and remove the production cookie mount.
+- Refresh npm dependencies, including grammY 1.48 and dotenv 18. Keep TypeScript
+  6 because typescript-eslint currently requires TypeScript below 6.1.
+- Server inspection found no `twprevbot-bilibili-*` download cache directories.
+  Preserve unrelated caches and Telegram API state.
+
 ## 2026-11-19
 
 ### Fixed

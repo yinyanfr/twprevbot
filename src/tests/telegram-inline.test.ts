@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { buildInlineResult } from "../libs/telegram-inline.js";
 import type { PreviewPost } from "../libs/preview.js";
+import type { InputRichMessage } from "grammy/types";
 
 type InlineResult = {
   type: string;
@@ -15,7 +16,8 @@ type InlineResult = {
   caption?: string;
   parse_mode?: string;
   input_message_content?: {
-    message_text: string;
+    message_text?: string;
+    rich_message?: InputRichMessage;
     parse_mode?: string;
   };
 };
@@ -124,6 +126,32 @@ test("multiple media falls back to fxtwitter article", () => {
   assert.ok(
     result.input_message_content?.message_text?.includes(
       "fxtwitter.com/alice/status/20",
+    ),
+  );
+});
+
+test("inline tweets with more than 4 photos use a native carousel including spoilers", () => {
+  const posts: PreviewPost[] = [
+    {
+      id: "20",
+      url: "https://x.com/alice/status/20",
+      authorName: "Alice",
+      text: "gallery",
+      media: Array.from({ length: 20 }, (_, index) => ({
+        kind: "photo",
+        url: `https://example.com/${index}.jpg`,
+        spoiler: true,
+      })),
+    },
+  ];
+  const result = asResult(buildInlineResult(posts));
+  assert.equal(result.type, "article");
+  const rich = result.input_message_content?.rich_message;
+  assert.match(rich?.html ?? "", /<tg-slideshow>/);
+  assert.equal(rich?.media?.length, 20);
+  assert.ok(
+    rich?.media?.every(
+      (entry) => entry.media.type === "photo" && entry.media.has_spoiler,
     ),
   );
 });

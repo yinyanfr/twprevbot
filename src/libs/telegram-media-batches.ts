@@ -57,7 +57,7 @@ function isCaptionError(error: unknown): boolean {
   );
 }
 
-function isRemoteMediaError(error: unknown): boolean {
+export function isRemoteMediaError(error: unknown): boolean {
   return (
     error instanceof GrammyError &&
     error.error_code === 400 &&
@@ -94,7 +94,7 @@ function alternateTwitterPhotoUrls(rawUrl: string): string[] {
   ];
 }
 
-async function downloadAlbum(
+export async function downloadAlbum(
   media: readonly TelegramMediaGroupItem[],
   fetchMedia: typeof fetch,
 ): Promise<InputFile[]> {

@@ -1,54 +1,87 @@
 # Docker Deployment
 
-The production checkout lives at `/etc/docker/containers/twprevbot`. Docker
-Compose runs both the bot and a local Telegram Bot API server.
+The production checkout lives at `/etc/docker/containers/twprevbot`.
+Its Compose project runs only the bot. The shared local Telegram Bot API runs
+independently in `/etc/docker/containers/telegram-bot-api`.
 
 ## First deployment
 
-1. Clone the `yt` branch into `/etc/docker/containers/twprevbot`.
-2. Create `.env` with `TGBOTKEY`, `TGBOTNAME`, `TELEGRAM_API_ID`, and
-   `TELEGRAM_API_HASH`.
-3. Put the Netscape Bilibili cookie file at
-   `.secrets/bilibili.cookies.txt`.
-4. Secure the credentials and prepare writable data directories:
+1. Start the independent API stack described below. The external Docker network
+   `telegram-api` must exist before starting the bot.
+2. Clone the `yt` branch into `/etc/docker/containers/twprevbot`.
+3. Create `.env` with `TGBOTKEY` and `TGBOTNAME`, then prepare the bot directory:
 
    ```bash
-   chmod 600 .env .secrets/bilibili.cookies.txt
-   chmod 700 .secrets
-   mkdir -p data/telegram-bot-api data/telegram-bot-api-tmp data/tmp
-   chown -R 101:101 data/telegram-bot-api data/telegram-bot-api-tmp
-   chown -R 1000:1000 data/tmp .secrets/bilibili.cookies.txt
+   chmod 600 .env
+   mkdir -p data/tmp
+   chown 1000:1000 data/tmp
    ```
 
-5. Stop the old bot process and call `logOut` once against the public Telegram
-   API before starting the local API server.
-6. Start the stack:
+4. Only when migrating a bot from the public API for the first time, stop it and
+   call `logOut` against the public API before using the local server.
+5. Start the bot with `docker compose up -d --build`.
 
-   ```bash
-   docker compose up -d --build
-   ```
+## Shared Telegram Bot API
 
-## Updates
+The independent server uses Bot API 10.5, local mode, internal port 8081 and
+the network alias `telegram-bot-api`. No host/public port is published.
+All three clients use `http://telegram-bot-api:8081` on the external
+`telegram-api` network: twprevbot, nyarbot and keepy.
 
-Production updates are performed from Git only. Commit and push the tested
-changes to `origin/yt` first; never overwrite server source files using SCP.
-PM2 is not used. Before pushing, run `npm ci`, `npm audit`, `npm test`,
+The API directory contains its own `compose.yaml`, credential-only `.env`
+(`TELEGRAM_API_ID`, `TELEGRAM_API_HASH`), and persistent directories:
+
+- `data/telegram-bot-api` mounted at `/var/lib/telegram-bot-api`
+- `data/telegram-bot-api-tmp` mounted at `/tmp/telegram-bot-api`
+
+The image is pinned to
+`aiogram/telegram-bot-api:10.5@sha256:c3949b65d3fd3fe1f410fb51b0f8c7e416583af8cb6becfa956168778c87904b`.
+Manage it independently:
+
+```bash
+cd /etc/docker/containers/telegram-bot-api
+docker compose pull
+docker compose up -d
+docker compose exec -T telegram-bot-api telegram-bot-api --version
+docker compose logs --tail=100
+```
+
+Do not call public-API `logOut` again for an in-place local-server upgrade.
+Never run two API instances against the same data directory. Keep both API
+data directories: they contain persistent sessions and files, not Bilibili cache.
+API downtime affects all three bots; coordinate upgrades accordingly.
+
+### Migration completed on 2026-12-09
+
+The old bot and API were stopped before moving their API data from
+`twprevbot/data/` to the independent directory. A root-only migration backup
+was saved under `/root/telegram-api-migration-*`.
+
+nyarbot's `.env` now selects `TELEGRAM_API_NETWORK=telegram-api` and
+`TELEGRAM_API_DATA_PATH=/etc/docker/containers/telegram-bot-api/data/telegram-bot-api`.
+Its existing `compose.local-api.yaml` keeps the read-only API file mount.
+
+keepy previously used the public API. It was stopped and logged out there,
+then rebuilt with configurable `TELEGRAM_API_ROOT` support. Its server-side
+`compose.local-api.yaml`, selected through `.env`'s `COMPOSE_FILE`, attaches it
+to the shared network. These keepy source changes are local to its server
+checkout and must be retained/reconciled when updating that separate project.
+Its original Mini App port and webhook URL are unchanged.
+
+## Bot updates
+
+Production updates are performed from Git only. Commit and push tested changes
+to `origin/yt` first; never overwrite server source files using SCP. PM2 is not
+used. Before pushing, run `npm ci`, `npm audit`, `npm test`,
 `npm run typecheck`, `npm run lint`, and `npm run format:check`.
-
-On `root@cs.yinyan.fr`:
 
 ```bash
 cd /etc/docker/containers/twprevbot
 git pull --ff-only origin yt
 docker compose build bot
-docker compose up -d --no-deps bot
-```
-
-Inspect status and logs with:
-
-```bash
+docker compose up -d bot
 docker compose ps
-docker compose logs --tail=200 bot telegram-bot-api
+docker compose logs --tail=200 bot
 git status --short
 git rev-parse --short HEAD
 docker inspect -f '{{.RestartCount}}' twprevbot-bot-1
@@ -56,16 +89,20 @@ docker inspect -f '{{.RestartCount}}' twprevbot-bot-1
 
 Confirm the deployed commit matches `origin/yt`, the worktree is clean, the bot
 logs `Bot started`, and the configured Bot API answers `getMe` successfully.
-Do not print tokens or cookie contents during checks.
+Do not print tokens, webhook secrets or cookie contents during checks.
+Stopping or updating this project no longer stops the shared API.
 
-Twitter/X previews with 20 photos/videos are split into two sequential
-10-item albums. Validate normalization and batching with the example in the
-README; do not send test messages to real chats without choosing a test target.
-Bilibili uses native playurl requests and ffmpeg; cookies remain mounted
-read-only and are sent only to Bilibili APIs, not media CDNs. The image still
-includes yt-dlp solely for the separate, currently unwired YouTube service.
+Twitter/X previews with more than 4 photos use native rich-message slideshows.
+Other previews still use albums. Do not send real-chat tests without choosing
+a test target. Bilibili handling, startup cleanup and cookie mounts are disabled;
+standalone code/tests remain. The image retains yt-dlp for the unwired YouTube service.
+
+For Bilibili cleanup, inspect only immediate child directories matching
+`data/tmp/twprevbot-bilibili-*`. Do not delete the directory itself, Node compile
+cache, cookies or Telegram API state. Inspection on 2026-12-09 found no matches.
 
 ## Returning to the public API
 
-Stop the bot, call `logOut` against the local API, remove the local API root
-configuration, and then restart the bot against `https://api.telegram.org`.
+Stop the affected bot, call `logOut` for it against the local API, remove its
+local API root configuration, then restart it against `https://api.telegram.org`.
+Do not stop the shared API or log out other bots.

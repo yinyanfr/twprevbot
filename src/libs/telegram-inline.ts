@@ -1,11 +1,31 @@
 import { formatTweetHtml } from "./html.js";
 import type { PreviewPost } from "./preview.js";
+import {
+  buildTelegramCarousel,
+  shouldUseCarousel,
+} from "./telegram-carousel.js";
+import { buildTelegramPreview } from "./telegram-preview.js";
 
 export function buildInlineResult(
   posts: PreviewPost[],
 ): Record<string, unknown> | null {
   if (posts.length === 0) {
     return null;
+  }
+
+  if (posts.length === 1) {
+    const preview = buildTelegramPreview(posts[0]!);
+    if (preview.kind === "mediaGroup" && shouldUseCarousel(preview.media)) {
+      return {
+        type: "article",
+        id: posts[0]!.id,
+        title: truncate(`${posts[0]!.authorName}: ${posts[0]!.text}`),
+        description: "滑动查看全部图片",
+        input_message_content: {
+          rich_message: buildTelegramCarousel(preview),
+        },
+      };
+    }
   }
 
   if (posts.length > 1 || posts[0]!.media.length > 1) {
