@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- Fall back to signed WBI video details when Bilibili risk control blocks the
+  legacy detail API, instead of failing before playback/download can begin.
 - Restrict carousels to photo-only previews with more than 4 photos. Any video
   or animation keeps the existing album/single media path regardless of count;
   inline mixed-media previews keep the existing FxTwitter link fallback.

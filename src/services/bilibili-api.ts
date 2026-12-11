@@ -118,6 +118,34 @@ export function signBilibiliWbi(
     .digest("hex")}`;
 }
 
+export async function fetchBilibiliViewInfo<T>(
+  params: Record<string, string>,
+  fetcher: Fetcher,
+  headers: Record<string, string>,
+): Promise<T> {
+  try {
+    return await fetchBilibiliJson<T>(
+      `${BASE}/x/web-interface/view?${new URLSearchParams(params)}`,
+      fetcher,
+      headers,
+    );
+  } catch (error) {
+    // The legacy detail route can be blocked while the official WBI route
+    // remains available. Do not retry missing/private videos or network errors.
+    if (
+      !(error instanceof BilibiliApiError) ||
+      ![412, -412, -352].includes(error.code)
+    )
+      throw error;
+  }
+  const [img, sub] = await getKeys(fetcher, headers);
+  return await fetchBilibiliJson<T>(
+    `${BASE}/x/web-interface/wbi/view?${signBilibiliWbi(params, img, sub)}`,
+    fetcher,
+    headers,
+  );
+}
+
 async function getKeys(
   fetcher: Fetcher,
   headers: Record<string, string>,

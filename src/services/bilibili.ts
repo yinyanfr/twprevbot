@@ -10,7 +10,7 @@ import type { PreviewPost } from "../libs/preview.js";
 import {
   BILIBILI_HEADERS,
   cancelBilibiliResponse,
-  fetchBilibiliJson,
+  fetchBilibiliViewInfo,
   fetchBilibiliPlayInfo,
   fetchBilibiliWithRetry,
   type Fetcher,
@@ -88,8 +88,6 @@ export type BilibiliDependencies = {
   ffprobePath?: string;
 };
 
-const API_BASE = "https://api.bilibili.com";
-
 export async function fetchBilibiliPreview(
   source: BilibiliUrl,
   fetcher: Fetcher = fetch,
@@ -102,12 +100,12 @@ export async function fetchBilibiliPreview(
     ...BILIBILI_HEADERS,
     ...(cookie ? { Cookie: cookie } : {}),
   };
-  const query =
+  const params: Record<string, string> =
     resolved.bvid !== undefined
-      ? `bvid=${resolved.bvid}`
-      : `aid=${resolved.aid}`;
-  const view = await fetchBilibiliJson<BilibiliViewData>(
-    `${API_BASE}/x/web-interface/view?${query}`,
+      ? { bvid: resolved.bvid }
+      : { aid: String(resolved.aid) };
+  const view = await fetchBilibiliViewInfo<BilibiliViewData>(
+    params,
     fetcher,
     headers,
   );
