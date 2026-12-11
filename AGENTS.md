@@ -31,16 +31,26 @@ docker compose up -d --build # production runtime (no PM2)
   - `libs/telegram-inline.ts` — build inline query results (article/photo/video)
   - `app.ts` — bot wiring and runtime
 - Tweets can contain up to 20 media; preserve API order and never truncate.
-  More than 4 photos use one native rich-message slideshow, with documents
-  outside slide groups in order. Do not edit carousel captions; follow-up posts
+  Only photo-only previews with more than 4 photos use a native rich-message
+  slideshow. Any video or animation uses the existing album/single media path
+  regardless of count. Do not edit carousel captions; follow-up posts
   reply to the rich message. Other previews use the album rules below.
   Telegram albums allow 2–10 items. Send trailing singletons separately, keep
   documents out of photo/video albums, and caption only the first batch.
   Reply chains continue from the last batch; caption append targets stay on the first.
-- Bilibili is disabled in the running bot: do not import its service, register
-  handlers, schedule cleanup or mount its cookies in production. Standalone code
-  and tests remain, including native APIs, bounded downloads, stream-copy merge,
-  FIFO queue and request limits.
+- Bilibili chat previews use anonymous WBI playback (`services/bilibili-api.ts`),
+  signed CDN/backup URLs and compatible official UPOS mirrors
+  (`services/bilibili-cdn.ts`). Do not arbitrarily rewrite Akamai/special resources.
+  No video duration/resolution/bitrate/estimated-size filters. Prefer H.264/AAC
+  without excluding other returned codecs. Stream downloads to disk and remux
+  with `-c copy`; never transcode video. Use final FFprobe display dimensions
+  (rotation + SAR), and video-frame thumbnails rather than page-cover geometry.
+  FIFO tasks include upload and cleanup; Twitter stays independent.
+  Delete files on success/failure and clean abandoned directories older than
+  6 hours at startup/before tasks/every 15 minutes. Protect active uploads.
+  Reserve 512 MiB and space for source tracks plus output; only clean this bot's
+  `twprevbot-bilibili-*` temp directories, never shared Telegram API state.
+  Cookies are optional and not mounted by default; never send them to CDN hosts.
 - Production uses Git (`yt`) and Docker Compose in
   `/etc/docker/containers/twprevbot`; see `DEPLOYMENT.md`. No PM2 or SCP source updates.
   Compose runs only the bot, using external network `telegram-api`. The shared
@@ -62,3 +72,8 @@ Required env vars (loaded via `dotenv`):
 ## References
 
 - Parent project: https://github.com/yinyanfr/twitter-declowning-bot
+- Bilibili protocol/strategy references (independent implementation, no copied
+  GPL source): https://github.com/jay3-yy/BiliPai,
+  https://github.com/ScottSloan/Bili23-Downloader,
+  https://github.com/simonsmh/telegram-bili-feed-helper,
+  https://github.com/mmyo456/BiliAnalysis

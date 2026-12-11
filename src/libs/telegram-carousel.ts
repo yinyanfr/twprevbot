@@ -10,7 +10,7 @@ import type {
 export function shouldUseCarousel(
   media: readonly TelegramMediaGroupItem[],
 ): boolean {
-  return media.filter((item) => item.type === "photo").length > 4;
+  return media.length > 4 && media.every((item) => item.type === "photo");
 }
 
 export function buildTelegramCarousel(
@@ -18,9 +18,7 @@ export function buildTelegramCarousel(
   uploads?: readonly InputFile[],
 ): InputRichMessage {
   if (!shouldUseCarousel(preview.media) || preview.media.length > 50) {
-    throw new Error(
-      "A carousel requires more than 4 photos and at most 50 media",
-    );
+    throw new Error("A carousel requires 5–50 photos and no other media");
   }
   const media: NonNullable<InputRichMessage["media"]> = [];
   const blocks: string[] = [];

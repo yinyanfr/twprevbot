@@ -156,6 +156,32 @@ test("inline tweets with more than 4 photos use a native carousel including spoi
   );
 });
 
+for (const kind of ["animation", "video"] as const) {
+  test(`inline gallery containing ${kind} uses the existing link fallback`, () => {
+    const post: PreviewPost = {
+      id: "20",
+      url: "https://x.com/alice/status/20",
+      authorName: "Alice",
+      text: "mixed gallery",
+      media: Array.from({ length: 5 }, (_, index) => ({
+        kind: "photo",
+        url: `https://example.com/${index}.jpg`,
+      })),
+    };
+    post.media.splice(2, 0, {
+      kind,
+      url: "https://example.com/animated.mp4",
+    });
+    const result = asResult(buildInlineResult([post]));
+    assert.equal(result.type, "article");
+    assert.equal(result.input_message_content?.rich_message, undefined);
+    assert.match(
+      result.input_message_content?.message_text ?? "",
+      /fxtwitter.com\/alice\/status\/20/,
+    );
+  });
+}
+
 test("thread with multiple posts falls back to fxtwitter article", () => {
   const posts: PreviewPost[] = [
     {

@@ -10,6 +10,7 @@ import {
   buildTelegramPreview,
   type TelegramMediaGroupPreview,
 } from "../libs/telegram-preview.js";
+import { splitTelegramMediaBatches } from "../libs/telegram-media-batches.js";
 
 function preview(count: number): TelegramMediaGroupPreview {
   const result = buildTelegramPreview({
@@ -28,9 +29,12 @@ function preview(count: number): TelegramMediaGroupPreview {
   return result;
 }
 
-for (const count of [1, 4, 5, 10, 11, 20]) {
+for (const count of [0, 1, 4, 5, 10, 11, 20]) {
   test(`carousel threshold for ${count} photos`, () => {
-    assert.equal(shouldUseCarousel(preview(count).media), count > 4);
+    assert.equal(
+      shouldUseCarousel(count === 0 ? [] : preview(count).media),
+      count > 4,
+    );
   });
 }
 
@@ -54,26 +58,38 @@ test("keeps 20 photos in one native slideshow, preserving order, spoilers and al
   assert.equal(rich.html?.match(/ tg-spoiler/g)?.length, 20);
 });
 
-test("preserves mixed media order and keeps documents outside slideshows", () => {
-  const source = preview(7);
-  source.media.splice(2, 0, {
-    type: "document",
-    media: "https://example.com/gif",
-  });
-  source.media.push({
-    type: "video",
-    media: "https://example.com/video",
-    width: 640,
-    height: 480,
-  });
-  const rich = buildTelegramCarousel(source);
-  assert.equal(rich.media?.length, 9);
-  assert.match(
-    rich.html!,
-    /<\/tg-slideshow><tg-document src="tg:\/\/document\?id=slide_2"><\/tg-document><tg-slideshow>/,
-  );
-  assert.equal(rich.media?.at(-1)?.media.type, "video");
-});
+for (const kind of ["animation", "video"] as const) {
+  for (const count of [0, 1, 4, 5, 19]) {
+    test(`${count} photos with ${kind} never use a carousel`, () => {
+      const source = preview(Math.max(count, 1));
+      source.media = source.media.slice(0, count);
+      const animated = buildTelegramPreview({
+        id: "21",
+        url: "https://x.com/test/status/21",
+        authorName: "Test",
+        text: "",
+        media: [{ kind, url: "https://example.com/animated.mp4" }],
+      });
+      assert.equal(animated.kind, "mediaGroup");
+      source.media.splice(Math.floor(count / 2), 0, ...animated.media);
+      assert.equal(shouldUseCarousel(source.media), false);
+      assert.throws(
+        () => buildTelegramCarousel(source),
+        /photos and no other media/,
+      );
+      const batches = splitTelegramMediaBatches(source.media);
+      assert.deepEqual(batches.flat(), source.media);
+      assert.ok(batches.every((batch) => batch.length <= 10));
+      assert.ok(
+        batches.every(
+          (batch) =>
+            batch.every((item) => item.type === "document") ||
+            batch.every((item) => item.type !== "document"),
+        ),
+      );
+    });
+  }
+}
 
 function remoteError(): GrammyError {
   return new GrammyError(

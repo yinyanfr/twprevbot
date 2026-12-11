@@ -1,6 +1,6 @@
 # twprevbot
 
-A Telegram bot that provides rich previews for Twitter/X links sent in chats.
+A Telegram bot that provides rich previews for Twitter/X and Bilibili video links sent in chats.
 
 Built with [grammy](https://grammy.dev), `@grammyjs/auto-retry`, and [FxTwitter API v2](https://docs.fxembed.com/api/twitter/).
 
@@ -9,7 +9,7 @@ Built with [grammy](https://grammy.dev), `@grammyjs/auto-retry`, and [FxTwitter 
 - Detects `twitter.com`, `x.com`, `mobile.twitter.com`, and `fxtwitter.com` status links
 - Fetches tweet data and full thread chains via FxTwitter API
 - Sends previews with tweet text, author (linked), media, and image alt text
-- Tweets with more than 4 photos use a native Telegram slideshow (carousel), including all 20 photos in one message
+- Photo-only tweets with more than 4 photos use a native Telegram slideshow (carousel), including all 20 photos in one message
 - Smaller previews use Telegram albums of at most 10 items, preserving order
 - Only the first batch includes the caption; subsequent batches reply to the preceding batch
 - Handles trailing single items and keeps GIF documents separate from photo/video albums
@@ -17,7 +17,7 @@ Built with [grammy](https://grammy.dev), `@grammyjs/auto-retry`, and [FxTwitter 
 - Sensitive/NSFW media marked with Telegram spoiler animation
 - Uses Telegram HTML formatting with plain-text fallback
 - Inline mode: type `@twprevbot <link>` in any chat to send a preview on your behalf
-- Bilibili links are ignored; the standalone implementation and its tests are retained but not loaded by the bot
+- Bilibili BV/av/b23 video previews with anonymous WBI playback, automatic CDN fallback and stream-copy MP4 preparation (no video transcoding)
 
 ## Setup
 
@@ -43,13 +43,14 @@ npm run build     # compile TypeScript (src/ → dist/)
 node dist/app.js  # run manually
 ```
 
-The bot listens in chats for Twitter/X status links and replies with formatted
-previews. Bilibili links do not trigger replies, typing indicators or downloads.
+The bot listens in chats for Twitter/X status links and Bilibili video links
+and replies with formatted previews.
 
-More than 4 photos use Telegram's native Rich Message slideshow, not a
-button-based pagination workaround. All 20 photos fit in one message. Videos
-can be included in the slideshow; GIF documents remain outside slide groups
-in their original positions. This uses Bot API 10.2+ and requires a compatible
+Photo-only previews with more than 4 photos use Telegram's native Rich Message
+slideshow, not a button-based pagination workaround. All 20 photos fit in one
+message. Previews containing any video or animation use the existing album/single
+media path regardless of count, preserving order and separating GIF documents.
+This uses Bot API 10.2+ and requires a compatible
 Telegram client. The independent shared API stack runs Bot API 10.5;
 this project's Compose runs only the bot and joins the `telegram-api` network.
 
@@ -68,13 +69,52 @@ All 20 items must be present in the upstream FxTwitter response.
 Production uses Docker Compose and the local Telegram Bot API; see
 [DEPLOYMENT.md](DEPLOYMENT.md). PM2 is no longer used or installed.
 
+### Bilibili videos
+
+- Optional `BILIBILI_ALLOWED_GROUP_IDS` restricts Bilibili parsing to the listed
+  groups (including supergroups), e.g. `-1001234567890,-1009876543210`.
+  Separate IDs with commas or whitespace. Unset/empty allows all chats as before;
+  when configured, other chats (including private chats) are silently skipped.
+  Twitter/X is unaffected. Docker Compose forwards this variable from `.env`;
+  restart/recreate the bot after changing it.
+- Anonymous native Web/WBI playback is the default. WBI keys are cached and
+  refreshed once on signature rejection; risk-control responses trigger a cooldown.
+- Request the available qualities without duration, resolution, bitrate or
+  estimated-size filters. H.264/AAC is preferred for Telegram compatibility,
+  but other returned video codecs and silent videos are not excluded.
+- Try ordinary signed base/backup CDN URLs before official UPOS mirror fallbacks.
+  PCDN/MCDN candidates have lower priority. Only portable `/upgcxcode/` paths
+  are mirrored; Akamai and special resource URLs retain their original hosts.
+- Use Range GET (not HEAD), 8-second response and 15-second idle deadlines,
+  response-length/range validation, and transient node cooldowns.
+- Download to disk, never buffer whole videos in memory. DASH audio/video and
+  multi-segment videos are remuxed with `ffmpeg -c copy`, not re-encoded.
+  Complete MP4 responses are also inspected/remuxed to ensure a streamable file.
+- FFprobe reads the final file's real display dimensions, including rotation
+  and pixel aspect ratio. Telegram receives these dimensions and a matching
+  video-frame thumbnail, not the potentially mismatched page cover.
+  Long descriptions are sent as text replies so caption limits cannot block video.
+- One global FIFO task runs through download, preparation, upload and cleanup;
+  each chat can have two active/queued requests. Twitter requests run independently.
+- Delete temporary files immediately after upload or failure. On startup, before
+  each task, and every 15 minutes, remove abandoned `twprevbot-bilibili-*`
+  directories older than 6 hours, skipping active downloads/uploads and symlinks.
+  Reserve 512 MiB of free disk space and check room for both source tracks and
+  the remuxed file; stop safely rather than filling the disk.
+- Requires `ffmpeg` and `ffprobe` (included in Docker). Optional `FFMPEG_PATH`,
+  `FFPROBE_PATH` and `BILIBILI_COOKIE_FILE` are supported for manual runs.
+  Cookies are not required or mounted by default and never go to CDN hosts.
+
+Telegram's own upload limits and Bilibili's access/region restrictions still apply.
+Bilibili is supported in chat mode, not inline mode.
+
 ### Inline Mode
 
 In any chat, type `@twprevbot <link>` to send a preview as if from you:
 
 - Single tweet with photo or video → inline media result with caption
 - Single tweet without media → inline text result with HTML preview
-- Single tweet with more than 4 photos → native carousel, preserving spoilers
+- Single photo-only tweet with more than 4 photos → native carousel, preserving spoilers
 - Thread tweets or other multiple-media results → fxtwitter.com link (let FxTwitter generate the preview)
 
 Inline results use remote media URLs: Telegram sends the result on selection,
@@ -106,7 +146,11 @@ src/
 │   └── index.ts        # env loading
 ├── services/
 │   ├── fx-twitter.ts   # FxTwitter API v2 client
-│   └── bilibili.ts     # standalone, disabled in the running bot
+│   ├── bilibili.ts     # native Bilibili preview/download/remux pipeline
+│   ├── bilibili-api.ts # anonymous WBI signing and API error handling
+│   ├── bilibili-cdn.ts # signed URLs, official mirrors, streaming failover
+│   ├── bilibili-files.ts # disk reserve and active-safe cache cleanup
+│   └── bilibili-media.ts # FFprobe display dimensions and track validation
 ├── libs/
 │   ├── logger.ts       # pino logger
 │   ├── html.ts         # Telegram HTML formatters

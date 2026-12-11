@@ -1,46 +1,52 @@
 import { execFile } from "node:child_process";
-import { createWriteStream } from "node:fs";
-import { readFile, mkdtemp, readdir, rm, stat } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile, rm, stat, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
-import { Readable } from "node:stream";
-import { pipeline } from "node:stream/promises";
 import { logger } from "../libs/logger.js";
+import {
+  parseBilibiliVideoUrl,
+  type BilibiliUrl,
+} from "../libs/bilibili-url.js";
 import type { PreviewPost } from "../libs/preview.js";
-import type { BilibiliUrl } from "../libs/bilibili-url.js";
+import {
+  BILIBILI_HEADERS,
+  cancelBilibiliResponse,
+  fetchBilibiliJson,
+  fetchBilibiliPlayInfo,
+  fetchBilibiliWithRetry,
+  type Fetcher,
+} from "./bilibili-api.js";
+import { BilibiliCdnError, downloadBilibiliStream } from "./bilibili-cdn.js";
+import {
+  assertBilibiliDiskSpace,
+  createBilibiliTempDir,
+  releaseBilibiliTempDir,
+  retainBilibiliTempDir,
+} from "./bilibili-files.js";
+import {
+  probeBilibiliVideo,
+  type BilibiliCommandRunner,
+} from "./bilibili-media.js";
 
-export type Fetcher = (
-  input: string | URL,
-  init?: RequestInit,
-) => Promise<Response>;
-
-type BilibiliApiEnvelope<T> = {
-  code: number;
-  message: string;
-  data?: T;
-};
+export {
+  cleanupStaleBilibiliTempDirs,
+  releaseBilibiliTempDir,
+} from "./bilibili-files.js";
+export type { Fetcher } from "./bilibili-api.js";
+export type { BilibiliCommandRunner } from "./bilibili-media.js";
 
 type BilibiliViewPage = {
   cid: number;
   page: number;
   part: string;
   duration?: number;
-  dimension?: {
-    width?: number;
-    height?: number;
-  };
 };
-
 type BilibiliViewData = {
   bvid: string;
   title: string;
   desc: string;
-  pic: string;
   owner: { name: string };
-  dimension?: { width?: number; height?: number };
   pages: BilibiliViewPage[];
 };
-
 export type BilibiliDashStream = {
   id?: number;
   baseUrl?: string;
@@ -55,59 +61,34 @@ export type BilibiliDashStream = {
   height?: number;
   codecid?: number;
 };
-
 export type BilibiliPlayInfo = {
+  v_voucher?: string;
+  vVoucher?: string;
   timelength?: number;
   dash?: {
     duration?: number;
     video?: BilibiliDashStream[];
     audio?: BilibiliDashStream[];
   };
+  durl?: Array<{ url: string; backup_url?: string[]; order?: number }>;
 };
-
-type SelectedBilibiliStreams = {
-  video: BilibiliDashStream;
-  audio: BilibiliDashStream;
-  estimatedBytes: number;
-};
-
-type CommandResult = { stdout: string; stderr: string };
-
-export type BilibiliCommandRunner = (
-  file: string,
-  args: string[],
-) => Promise<CommandResult>;
-
 export type BilibiliStreamDownloader = (
   urls: readonly string[],
   destination: string,
   headers: Record<string, string>,
-  maxBytes: number,
   fetcher: Fetcher,
 ) => Promise<number>;
-
 export type BilibiliDependencies = {
   runCommand?: BilibiliCommandRunner;
   downloadStream?: BilibiliStreamDownloader;
   createTempDir?: () => Promise<string>;
+  checkDisk?: (path: string, additionalBytes: number) => Promise<void>;
   cookieFile?: string;
   ffmpegPath?: string;
-  telegramLocalMode?: boolean;
+  ffprobePath?: string;
 };
 
-const API_BASE_URL = "https://api.bilibili.com";
-const BILIBILI_TIMEOUT_MS = 10_000;
-const BILIBILI_DOWNLOAD_TIMEOUT_MS = 60 * 60_000;
-const BILIBILI_COMMAND_TIMEOUT_MS = 60 * 60_000;
-const OFFICIAL_TELEGRAM_MEDIA_LIMIT = 47 * 1024 * 1024;
-const LOCAL_TELEGRAM_MEDIA_LIMIT = 1900 * 1024 * 1024;
-const DEFAULT_FFMPEG_PATH = "ffmpeg";
-const BILIBILI_TEMP_DIR_PREFIX = "twprevbot-bilibili-";
-const LONG_VIDEO_DURATION_SECONDS = 20 * 60;
-const DEFAULT_MAX_VIDEO_HEIGHT = 720;
-const LONG_VIDEO_MAX_HEIGHT = 480;
-const BILIBILI_USER_AGENT =
-  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36";
+const API_BASE = "https://api.bilibili.com";
 
 export async function fetchBilibiliPreview(
   source: BilibiliUrl,
@@ -115,84 +96,76 @@ export async function fetchBilibiliPreview(
   dependencies: BilibiliDependencies = {},
 ): Promise<PreviewPost | null> {
   const resolved = await resolveBilibiliUrl(source, fetcher);
-
-  if (resolved === null) {
-    return null;
-  }
-
+  if (resolved === null) return null;
   const cookie = await readCookieHeader(dependencies.cookieFile);
-  const headers = defaultHeaders(cookie);
-  const viewQuery =
+  const headers = {
+    ...BILIBILI_HEADERS,
+    ...(cookie ? { Cookie: cookie } : {}),
+  };
+  const query =
     resolved.bvid !== undefined
       ? `bvid=${resolved.bvid}`
       : `aid=${resolved.aid}`;
-  const view = await fetchJson<BilibiliViewData>(
-    `${API_BASE_URL}/x/web-interface/view?${viewQuery}`,
+  const view = await fetchBilibiliJson<BilibiliViewData>(
+    `${API_BASE}/x/web-interface/view?${query}`,
     fetcher,
     headers,
   );
   const page = view.pages[resolved.page - 1] ?? view.pages[0];
-
-  if (page === undefined) {
-    return null;
-  }
-
-  const canonicalUrl = `${new URL(resolved.url).origin}/video/${view.bvid}/?p=${page.page}`;
-  let media: Awaited<ReturnType<typeof prepareBilibiliMedia>> | undefined;
-
-  try {
-    media = await prepareBilibiliMedia(
-      canonicalUrl,
-      view.bvid,
-      page,
-      headers,
-      fetcher,
-      dependencies,
-    );
-  } catch (error) {
-    logger.warn(
-      { err: error, bilibiliUrl: canonicalUrl },
-      "Failed to prepare Bilibili media; using text preview",
-    );
-  }
-
-  if (media === undefined) {
-    return {
-      id: `${view.bvid}-p${page.page}`,
-      url: canonicalUrl,
-      authorName: view.owner.name,
-      text: buildDescription(view.title, view.desc, page),
-      media: [],
-    };
-  }
-
-  const width = media.width ?? page.dimension?.width ?? view.dimension?.width;
-  const height =
-    media.height ?? page.dimension?.height ?? view.dimension?.height;
-  const duration = media.duration ?? page.duration;
-
-  return {
+  if (page === undefined) return null;
+  const url = `https://www.bilibili.com/video/${view.bvid}/?p=${page.page}`;
+  const post: PreviewPost = {
     id: `${view.bvid}-p${page.page}`,
-    url: canonicalUrl,
+    url,
     authorName: view.owner.name,
     text: buildDescription(view.title, view.desc, page),
-    media: [
+    media: [],
+  };
+  try {
+    const prepare = () =>
+      prepareBilibiliMedia(
+        url,
+        view.bvid,
+        page,
+        headers,
+        fetcher,
+        dependencies,
+      );
+    let media: Awaited<ReturnType<typeof prepare>>;
+    try {
+      media = await prepare();
+    } catch (error) {
+      // Signed URLs can expire while a track is being transferred. Re-fetch
+      // playback once, after deleting the partial attempt, never retry forever.
+      if (!(error instanceof BilibiliCdnError) || !error.authenticationRejected)
+        throw error;
+      media = await prepare();
+    }
+    post.media = [
       {
         kind: "video",
-        url: canonicalUrl,
-        thumbnailUrl: view.pic,
-        ...(width !== undefined ? { width } : {}),
-        ...(height !== undefined ? { height } : {}),
-        ...(duration !== undefined ? { duration } : {}),
+        url,
+        width: media.width,
+        height: media.height,
+        ...(media.duration !== undefined ? { duration: media.duration } : {}),
+        ...(media.thumbnailFilePath !== undefined
+          ? { thumbnailFilePath: media.thumbnailFilePath }
+          : {}),
         supportsStreaming: true,
         localFilePath: media.localFilePath,
         forceUpload: true,
         allowDocumentFallback: false,
         preserveHtmlCaption: true,
       },
-    ],
-    cleanupPaths: [media.tempDir],
-  };
+    ];
+    post.cleanupPaths = [media.tempDir];
+  } catch (error) {
+    logger.warn(
+      { err: error, bilibiliUrl: url },
+      "Failed to prepare Bilibili media; using text preview",
+    );
+  }
+  return post;
 }
 
 async function prepareBilibiliMedia(
@@ -202,425 +175,320 @@ async function prepareBilibiliMedia(
   headers: Record<string, string>,
   fetcher: Fetcher,
   dependencies: BilibiliDependencies,
-): Promise<{
-  localFilePath: string;
-  tempDir: string;
-  width?: number;
-  height?: number;
-  duration?: number;
-}> {
-  const runCommand = dependencies.runCommand ?? runCommandWithExecFile;
-  const downloadStream = dependencies.downloadStream ?? downloadBoundedStream;
-  const createTempDir =
-    dependencies.createTempDir ??
-    (() => mkdtemp(join(tmpdir(), BILIBILI_TEMP_DIR_PREFIX)));
-  const ffmpegPath = dependencies.ffmpegPath ?? DEFAULT_FFMPEG_PATH;
-  const mediaLimit =
-    dependencies.telegramLocalMode === true
-      ? LOCAL_TELEGRAM_MEDIA_LIMIT
-      : OFFICIAL_TELEGRAM_MEDIA_LIMIT;
-  const duration = page.duration;
-  const maxHeight =
-    (duration ?? 0) >= LONG_VIDEO_DURATION_SECONDS
-      ? LONG_VIDEO_MAX_HEIGHT
-      : DEFAULT_MAX_VIDEO_HEIGHT;
-  const playUrl = new URL(`${API_BASE_URL}/x/player/playurl`);
-  playUrl.searchParams.set("bvid", bvid);
-  playUrl.searchParams.set("cid", String(page.cid));
-  playUrl.searchParams.set("qn", maxHeight === 720 ? "64" : "32");
-  playUrl.searchParams.set("fnver", "0");
-  playUrl.searchParams.set("fnval", "16");
-  playUrl.searchParams.set("fourk", "0");
-  playUrl.searchParams.set("platform", "web");
-  const playInfo = await fetchJson<BilibiliPlayInfo>(
-    playUrl.toString(),
+) {
+  const run = dependencies.runCommand ?? runCommand;
+  const checkDisk = dependencies.checkDisk ?? assertBilibiliDiskSpace;
+  const ffmpeg = dependencies.ffmpegPath ?? "ffmpeg";
+  // Request all available qualities, but never fabricate access to unavailable
+  // tracks. Prefer H.264 for Telegram; no duration/resolution/bitrate/size filter.
+  const info = await fetchBilibiliPlayInfo<BilibiliPlayInfo>(
+    {
+      bvid,
+      cid: String(page.cid),
+      qn: "127",
+      fnver: "0",
+      fnval: "4048",
+      fourk: "1",
+      platform: "web",
+      prefer_codec: "7",
+    },
     fetcher,
     headers,
   );
-  const effectiveDuration =
-    duration ??
-    playInfo.dash?.duration ??
-    (playInfo.timelength !== undefined
-      ? playInfo.timelength / 1000
-      : undefined);
-  const selected = selectBilibiliFormats(
-    playInfo,
-    effectiveDuration,
-    mediaLimit,
-  );
-  const tempDir = await createTempDir();
-  const videoPath = join(tempDir, `${bvid}-p${page.page}-video.m4s`);
-  const audioPath = join(tempDir, `${bvid}-p${page.page}-audio.m4s`);
+  const tempDir = await (dependencies.createTempDir ?? createBilibiliTempDir)();
+  retainBilibiliTempDir(tempDir);
   const finalPath = join(tempDir, `${bvid}-p${page.page}.mp4`);
   const downloadHeaders = {
-    "User-Agent": BILIBILI_USER_AGENT,
+    ...BILIBILI_HEADERS,
     Referer: canonicalUrl,
     Origin: "https://www.bilibili.com",
   };
-
-  try {
-    const audioBytes = await downloadStream(
-      streamUrls(selected.audio),
-      audioPath,
-      downloadHeaders,
-      mediaLimit,
-      fetcher,
-    );
-    await downloadStream(
-      streamUrls(selected.video),
-      videoPath,
-      downloadHeaders,
-      mediaLimit - audioBytes,
-      fetcher,
-    );
-    await runCommand(ffmpegPath, [
-      "-y",
-      "-loglevel",
-      "error",
-      "-i",
-      videoPath,
-      "-i",
-      audioPath,
-      "-map",
-      "0:v:0",
-      "-map",
-      "1:a:0",
-      "-c",
-      "copy",
-      "-movflags",
-      "+faststart",
-      finalPath,
-    ]);
-
-    const finalSize = (await stat(finalPath)).size;
-    if (finalSize > mediaLimit) {
-      throw new Error("Prepared Bilibili media exceeds the upload limit");
+  const inputs: string[] = [];
+  const download = async (urls: string[], name: string) => {
+    const path = join(tempDir, name);
+    if (dependencies.downloadStream !== undefined) {
+      await dependencies.downloadStream(urls, path, downloadHeaders, fetcher);
+    } else {
+      await downloadBilibiliStream(urls, path, downloadHeaders, fetcher, {
+        checkDisk: (bytes) => checkDisk(tempDir, bytes),
+      });
     }
-
-    return {
-      localFilePath: finalPath,
-      tempDir,
-      ...(selected.video.width !== undefined
-        ? { width: selected.video.width }
-        : {}),
-      ...(selected.video.height !== undefined
-        ? { height: selected.video.height }
-        : {}),
-      ...(effectiveDuration !== undefined
-        ? { duration: Math.round(effectiveDuration) }
-        : {}),
-    };
+    inputs.push(path);
+    return path;
+  };
+  try {
+    await checkDisk(tempDir, 0);
+    let mergeInputs: string[];
+    let requireAudio = false;
+    if (info.durl !== undefined && info.durl.length > 0) {
+      // A muxed MP4 needs no audio/video merge. Download once to inspect actual
+      // display dimensions and avoid asking Telegram to fetch Referer-only URLs.
+      const segments = [...info.durl].sort(
+        (a, b) => (a.order ?? 0) - (b.order ?? 0),
+      );
+      for (const [index, segment] of segments.entries()) {
+        await download(
+          [segment.url, ...(segment.backup_url ?? [])],
+          `segment-${index}.mp4`,
+        );
+      }
+      if (inputs.length === 1) {
+        mergeInputs = ["-i", inputs[0]!];
+      } else {
+        const list = join(tempDir, "segments.txt");
+        // Relative generated names, never an API-supplied path or shell string.
+        await writeFile(
+          list,
+          inputs.map((p) => `file '${basename(p)}'`).join("\n"),
+        );
+        mergeInputs = ["-f", "concat", "-safe", "1", "-i", list];
+      }
+    } else {
+      const selected = selectBilibiliFormats(info);
+      const video = await download(streamUrls(selected.video), "video.m4s");
+      mergeInputs = ["-i", video];
+      if (selected.audio !== undefined) {
+        const audio = await download(streamUrls(selected.audio), "audio.m4s");
+        mergeInputs.push("-i", audio, "-map", "0:v:0", "-map", "1:a:0");
+        requireAudio = true;
+      }
+    }
+    const inputBytes = (await Promise.all(inputs.map((p) => stat(p)))).reduce(
+      (sum, s) => sum + s.size,
+      0,
+    );
+    await checkDisk(tempDir, inputBytes + 16 * 1024 * 1024);
+    // Check disk throughout remux/faststart too, not just network downloads.
+    await runWithDiskGuard(
+      run,
+      ffmpeg,
+      [
+        "-y",
+        "-v",
+        "error",
+        ...mergeInputs,
+        "-c",
+        "copy",
+        "-movflags",
+        "+faststart",
+        finalPath,
+      ],
+      () => checkDisk(tempDir, 0),
+    );
+    if ((await stat(finalPath)).size === 0)
+      throw new Error("Empty Bilibili video");
+    for (const path of inputs) await rm(path, { force: true });
+    await rm(join(tempDir, "segments.txt"), { force: true });
+    const probe = await probeBilibiliVideo(
+      finalPath,
+      run,
+      dependencies.ffprobePath,
+      requireAudio,
+    );
+    let thumbnailFilePath: string | undefined;
+    const thumbnail = join(tempDir, "thumbnail.jpg");
+    try {
+      // FFmpeg autorotation + explicit display aspect keeps the post preview in
+      // agreement with playback. Only the still image is encoded, never video.
+      const scale =
+        probe.width >= probe.height
+          ? `scale=320:${Math.max(2, Math.round((320 * probe.height) / probe.width))}`
+          : `scale=${Math.max(2, Math.round((320 * probe.width) / probe.height))}:320`;
+      await run(ffmpeg, [
+        "-y",
+        "-v",
+        "error",
+        "-i",
+        finalPath,
+        "-frames:v",
+        "1",
+        "-vf",
+        `${scale},setsar=1`,
+        "-q:v",
+        "5",
+        thumbnail,
+      ]);
+      if (
+        (await stat(thumbnail)).size > 0 &&
+        (await stat(thumbnail)).size < 200_000
+      ) {
+        thumbnailFilePath = thumbnail;
+      }
+    } catch {
+      // Let Telegram generate a thumbnail; never replace it with a mismatched
+      // landscape page cover when the video's display aspect is different.
+      await rm(thumbnail, { force: true });
+    }
+    return { localFilePath: finalPath, tempDir, ...probe, thumbnailFilePath };
   } catch (error) {
-    await rm(tempDir, { recursive: true, force: true });
+    await releaseBilibiliTempDir(tempDir);
     throw error;
   }
 }
 
-export function selectBilibiliFormats(
-  playInfo: BilibiliPlayInfo,
-  duration: number | undefined,
-  mediaLimit: number,
-): SelectedBilibiliStreams {
-  const maxVideoHeight =
-    (duration ?? 0) >= LONG_VIDEO_DURATION_SECONDS
-      ? LONG_VIDEO_MAX_HEIGHT
-      : DEFAULT_MAX_VIDEO_HEIGHT;
-  const audios = (playInfo.dash?.audio ?? [])
-    .filter(
-      (stream) =>
-        streamBaseUrl(stream) !== undefined &&
-        streamCodecs(stream).startsWith("mp4a") &&
-        streamMimeType(stream) === "audio/mp4",
-    )
-    .sort((a, b) => (b.bandwidth ?? 0) - (a.bandwidth ?? 0));
-  const videos = (playInfo.dash?.video ?? [])
-    .filter(
-      (stream) =>
-        streamBaseUrl(stream) !== undefined &&
-        (streamCodecs(stream).startsWith("avc1") || stream.codecid === 7) &&
-        streamMimeType(stream) === "video/mp4" &&
-        stream.height !== undefined &&
-        stream.height <= maxVideoHeight,
-    )
-    .sort(
-      (a, b) =>
-        (b.height ?? 0) - (a.height ?? 0) ||
-        (b.bandwidth ?? 0) - (a.bandwidth ?? 0),
-    );
-
-  if (audios.length === 0) {
-    throw new Error("Bilibili did not provide a compatible AAC audio stream");
-  }
-
-  const selected = videos
-    .flatMap((video) =>
-      audios.map((audio) => ({
-        video,
-        audio,
-        estimatedBytes:
-          estimateStreamSize(video, duration) +
-          estimateStreamSize(audio, duration),
-      })),
-    )
-    .find((candidate) => candidate.estimatedBytes <= mediaLimit);
-
-  if (selected === undefined) {
-    throw new Error(
-      "Bilibili did not provide a compatible H.264 video stream within the upload limit",
-    );
-  }
-
-  return selected;
-}
-
-export async function cleanupStaleBilibiliTempDirs(
-  root = tmpdir(),
-): Promise<void> {
-  const entries = await readdir(root, { withFileTypes: true });
-  await Promise.all(
-    entries
-      .filter(
-        (entry) =>
-          entry.isDirectory() &&
-          entry.name.startsWith(BILIBILI_TEMP_DIR_PREFIX),
-      )
-      .map((entry) =>
-        rm(join(root, entry.name), { recursive: true, force: true }),
-      ),
+export function selectBilibiliFormats(info: BilibiliPlayInfo): {
+  video: BilibiliDashStream;
+  audio?: BilibiliDashStream;
+} {
+  const videos = (info.dash?.video ?? []).filter(
+    (s) => streamUrls(s).length > 0,
   );
+  // Codec is a preference, NOT an exclusion. If only HEVC/AV1 is available,
+  // preserve it without transcoding and let Telegram handle the MP4.
+  videos.sort(
+    (a, b) =>
+      Number(isAvc(b)) - Number(isAvc(a)) ||
+      (b.id ?? 0) - (a.id ?? 0) ||
+      (b.bandwidth ?? 0) - (a.bandwidth ?? 0),
+  );
+  const audios = (info.dash?.audio ?? []).filter(
+    (s) => streamUrls(s).length > 0,
+  );
+  audios.sort(
+    (a, b) =>
+      Number(b.codecs?.startsWith("mp4a") === true) -
+        Number(a.codecs?.startsWith("mp4a") === true) ||
+      (b.bandwidth ?? 0) - (a.bandwidth ?? 0),
+  );
+  const video = videos[0];
+  if (video === undefined) throw new Error("Bilibili returned no video stream");
+  return { video, ...(audios[0] !== undefined ? { audio: audios[0] } : {}) };
 }
 
-async function downloadBoundedStream(
-  urls: readonly string[],
-  destination: string,
-  headers: Record<string, string>,
-  maxBytes: number,
-  fetcher: Fetcher,
-): Promise<number> {
-  let lastError: unknown;
-
-  for (const url of urls) {
-    try {
-      const response = await fetcher(url, {
-        headers,
-        signal: AbortSignal.timeout(BILIBILI_DOWNLOAD_TIMEOUT_MS),
-      });
-      if (!response.ok || response.body === null) {
-        await cancelResponseBody(response);
-        throw new Error(
-          `Bilibili media download failed: ${response.status} ${response.statusText}`,
-        );
-      }
-
-      const declaredSize = Number(response.headers.get("content-length"));
-      if (Number.isFinite(declaredSize) && declaredSize > maxBytes) {
-        await cancelResponseBody(response);
-        throw new Error("Bilibili media stream exceeds the upload limit");
-      }
-
-      let bytes = 0;
-      const body = response.body as unknown as AsyncIterable<Uint8Array>;
-      const source = Readable.from(
-        (async function* () {
-          for await (const chunk of body) {
-            bytes += chunk.byteLength;
-            if (bytes > maxBytes) {
-              throw new Error("Bilibili media stream exceeds the upload limit");
-            }
-            yield chunk;
-          }
-        })(),
-      );
-      await pipeline(source, createWriteStream(destination, { mode: 0o600 }));
-      return bytes;
-    } catch (error) {
-      lastError = error;
-      await rm(destination, { force: true });
-    }
-  }
-
-  throw lastError instanceof Error
-    ? lastError
-    : new Error("Bilibili did not provide a media URL", { cause: lastError });
-}
-
-async function readCookieHeader(
-  cookieFile: string | undefined,
-): Promise<string | undefined> {
-  if (cookieFile === undefined || cookieFile === "") {
-    return undefined;
-  }
-
-  try {
-    const now = Date.now() / 1000;
-    const cookies = (await readFile(cookieFile, "utf8"))
-      .split(/\r?\n/)
-      .map((line) =>
-        line.startsWith("#HttpOnly_") ? line.slice("#HttpOnly_".length) : line,
-      )
-      .filter((line) => line !== "" && !line.startsWith("#"))
-      .map((line) => line.split("\t"))
-      .filter(
-        (fields) =>
-          fields.length >= 7 &&
-          (Number(fields[4]) === 0 || Number(fields[4]) > now),
-      )
-      .map((fields) => `${fields[5]}=${fields[6]}`);
-    return cookies.length > 0 ? cookies.join("; ") : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function estimateStreamSize(
-  stream: BilibiliDashStream,
-  duration: number | undefined,
-): number {
-  return stream.bandwidth !== undefined &&
-    duration !== undefined &&
-    duration > 0
-    ? (stream.bandwidth * duration) / 8
-    : Number.POSITIVE_INFINITY;
-}
-
-function streamBaseUrl(stream: BilibiliDashStream): string | undefined {
-  return stream.baseUrl ?? stream.base_url;
+function isAvc(stream: BilibiliDashStream): boolean {
+  return stream.codecid === 7 || stream.codecs?.startsWith("avc1") === true;
 }
 
 function streamUrls(stream: BilibiliDashStream): string[] {
-  const primary = streamBaseUrl(stream);
-  return primary === undefined
-    ? []
-    : [primary, ...(stream.backupUrl ?? stream.backup_url ?? [])];
+  return [
+    ...new Set(
+      [
+        stream.baseUrl,
+        stream.base_url,
+        ...(stream.backupUrl ?? []),
+        ...(stream.backup_url ?? []),
+      ].filter(
+        (url): url is string => typeof url === "string" && url.length > 0,
+      ),
+    ),
+  ];
 }
 
-function streamMimeType(stream: BilibiliDashStream): string {
-  return stream.mimeType ?? stream.mime_type ?? "";
+async function runCommand(file: string, args: string[]) {
+  return await new Promise<{ stdout: string; stderr: string }>(
+    (resolve, reject) => {
+      execFile(
+        file,
+        args,
+        { timeout: 60_000, maxBuffer: 4 * 1024 * 1024 },
+        (error, stdout, stderr) => {
+          if (error !== null) {
+            reject(
+              new Error(`${basename(file)} failed: ${stderr || error.message}`),
+            );
+          } else {
+            resolve({ stdout, stderr });
+          }
+        },
+      );
+    },
+  );
 }
 
-function streamCodecs(stream: BilibiliDashStream): string {
-  return stream.codecs ?? "";
-}
-
-async function runCommandWithExecFile(
+async function runWithDiskGuard(
+  run: BilibiliCommandRunner,
   file: string,
   args: string[],
-): Promise<CommandResult> {
-  return await new Promise((resolve, reject) => {
-    execFile(
-      file,
-      args,
-      { timeout: BILIBILI_COMMAND_TIMEOUT_MS, maxBuffer: 20 * 1024 * 1024 },
-      (error, stdout, stderr) => {
-        if (error !== null) {
-          reject(
-            new Error(
-              `Command failed: ${basename(file)} ${args.join(" ")}\n${stderr || stdout}`,
-              { cause: error },
-            ),
-          );
-          return;
-        }
-        resolve({ stdout, stderr });
-      },
-    );
-  });
-}
-
-async function resolveBilibiliUrl(
-  source: BilibiliUrl,
-  fetcher: Fetcher,
-): Promise<Extract<BilibiliUrl, { kind: "direct" }> | null> {
-  if (source.kind === "direct") {
-    return source;
-  }
-
-  const response = await fetchWithRetry(source.url, fetcher, {
-    headers: defaultHeaders(),
-    redirect: "manual",
-  });
-  const location = response.headers.get("location");
-  await cancelResponseBody(response);
-  return location === null
-    ? null
-    : parseRedirectUrl(new URL(location, source.url).toString());
-}
-
-function parseRedirectUrl(
-  url: string,
-): Extract<BilibiliUrl, { kind: "direct" }> | null {
-  const parsed = new URL(url);
-  if (
-    parsed.hostname !== "bilibili.com" &&
-    parsed.hostname !== "www.bilibili.com"
-  ) {
-    return null;
-  }
-
-  const match = parsed.pathname.match(/^\/video\/(BV[0-9A-Za-z]+|av\d+)\/?$/i);
-  const videoId = match?.[1];
-  if (videoId === undefined) {
-    return null;
-  }
-
-  const rawPage = Number(parsed.searchParams.get("p"));
-  const page = Number.isInteger(rawPage) && rawPage > 0 ? rawPage : 1;
-  return videoId.toLowerCase().startsWith("av")
-    ? {
-        kind: "direct",
-        url: `${parsed.origin}/video/${videoId}/`,
-        page,
-        aid: videoId.slice(2),
-      }
-    : {
-        kind: "direct",
-        url: `${parsed.origin}/video/${videoId}/`,
-        page,
-        bvid: videoId,
-      };
-}
-
-async function fetchJson<T>(
-  url: string,
-  fetcher: Fetcher,
-  headers: Record<string, string>,
-): Promise<T> {
-  const response = await fetchWithRetry(url, fetcher, { headers });
-  if (!response.ok) {
-    await cancelResponseBody(response);
-    throw new Error(
-      `Bilibili API request failed: ${response.status} ${response.statusText}`,
-    );
-  }
-
-  const payload = (await response.json()) as BilibiliApiEnvelope<T>;
-  if (payload.code !== 0 || payload.data === undefined) {
-    throw new Error(
-      `Bilibili API error: ${payload.code} ${payload.message || "unknown error"}`,
-    );
-  }
-  return payload.data;
-}
-
-async function fetchWithRetry(
-  url: string,
-  fetcher: Fetcher,
-  init: RequestInit,
-): Promise<Response> {
-  try {
-    return await fetcher(url, {
-      ...init,
-      signal: AbortSignal.timeout(BILIBILI_TIMEOUT_MS),
-    });
-  } catch (error) {
-    if (!isNetworkError(error)) {
-      throw error;
+  check: () => Promise<void>,
+): Promise<void> {
+  // For the native runner use AbortSignal to stop FFmpeg before disk fills.
+  if (run === runCommand) {
+    const controller = new AbortController();
+    let diskError: Error | undefined;
+    const timer = setInterval(() => {
+      void check().catch((error) => {
+        diskError =
+          error instanceof Error
+            ? error
+            : new Error("Disk space check failed", { cause: error });
+        controller.abort();
+      });
+    }, 1000);
+    timer.unref();
+    try {
+      await new Promise<void>((resolve, reject) => {
+        execFile(
+          file,
+          args,
+          { signal: controller.signal, maxBuffer: 4 * 1024 * 1024 },
+          (error, _stdout, stderr) => {
+            if (error !== null)
+              reject(
+                diskError ??
+                  new Error(
+                    `${basename(file)} failed: ${stderr || error.message}`,
+                  ),
+              );
+            else resolve();
+          },
+        );
+      });
+    } finally {
+      clearInterval(timer);
     }
-    return await fetcher(url, {
-      ...init,
-      signal: AbortSignal.timeout(BILIBILI_TIMEOUT_MS),
-    });
+  } else {
+    await run(file, args);
   }
+}
+
+async function readCookieHeader(
+  path: string | undefined,
+): Promise<string | undefined> {
+  if (!path) return undefined;
+  // Optional credentials are only sent to the API, never media CDN nodes.
+  const cookies = (await readFile(path, "utf8"))
+    .split(/\r?\n/)
+    .map((line) => (line.startsWith("#HttpOnly_") ? line.slice(10) : line))
+    .filter((line) => line !== "" && !line.startsWith("#"))
+    .map((line) => line.split("\t"))
+    .filter(
+      (f) =>
+        f.length >= 7 &&
+        /^(?:\.)?bilibili\.com$/.test(f[0] ?? "") &&
+        (Number(f[4]) === 0 || Number(f[4]) > Date.now() / 1000),
+    )
+    .map((f) => `${f[5]}=${f[6]}`);
+  return cookies.length > 0 ? cookies.join("; ") : undefined;
+}
+
+export async function resolveBilibiliUrl(
+  source: BilibiliUrl,
+  fetcher: Fetcher = fetch,
+): Promise<Extract<BilibiliUrl, { kind: "direct" }> | null> {
+  if (source.kind === "direct") return source;
+  let url = source.url;
+  for (let hop = 0; hop < 4; hop++) {
+    const response = await fetchBilibiliWithRetry(url, fetcher, {
+      headers: BILIBILI_HEADERS,
+      redirect: "manual",
+    });
+    const location = response.headers.get("location");
+    const status = response.status;
+    await cancelBilibiliResponse(response);
+    if (status < 300 || status >= 400 || location === null) return null;
+    const target = new URL(location, url);
+    if (
+      !["https:", "http:"].includes(target.protocol) ||
+      target.username ||
+      target.password
+    )
+      return null;
+    const direct = parseBilibiliVideoUrl(target.href);
+    if (direct !== null) return direct;
+    if (target.hostname !== "b23.tv") return null;
+    url = target.href;
+  }
+  return null;
 }
 
 function buildDescription(
@@ -628,38 +496,11 @@ function buildDescription(
   desc: string,
   page: BilibiliViewPage,
 ): string {
-  const parts = [title];
-  const trimmedTitle = title.trim();
-  const trimmedPart = page.part.trim();
-  if (trimmedPart !== "" && trimmedPart !== trimmedTitle) {
-    parts.push(`分P ${page.page}: ${page.part}`);
-  }
-  const trimmedDesc = desc.trim();
-  if (trimmedDesc !== "") {
-    parts.push(trimmedDesc);
-  }
-  return parts.join("\n\n");
-}
-
-function defaultHeaders(cookie?: string): Record<string, string> {
-  return {
-    Referer: "https://www.bilibili.com/",
-    "User-Agent": BILIBILI_USER_AGENT,
-    ...(cookie !== undefined ? { Cookie: cookie } : {}),
-  };
-}
-
-function isNetworkError(error: unknown): boolean {
-  return (
-    error instanceof TypeError ||
-    (error instanceof DOMException && error.name === "TimeoutError")
-  );
-}
-
-async function cancelResponseBody(response: Response): Promise<void> {
-  try {
-    await response.body?.cancel();
-  } catch {
-    // Ignore cancellation failures on already-closed bodies.
-  }
+  return [
+    title,
+    ...(page.part.trim() !== "" && page.part.trim() !== title.trim()
+      ? [`分P ${page.page}: ${page.part}`]
+      : []),
+    ...(desc.trim() !== "" ? [desc.trim()] : []),
+  ].join("\n\n");
 }

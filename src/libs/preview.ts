@@ -23,6 +23,7 @@ export type PreviewMedia =
       url: string;
       altText?: string;
       thumbnailUrl?: string;
+      thumbnailFilePath?: string;
       width?: number;
       height?: number;
       duration?: number;

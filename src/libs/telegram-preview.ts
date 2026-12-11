@@ -28,6 +28,7 @@ export type TelegramMediaGroupItem =
       duration?: number;
       supportsStreaming?: boolean;
       thumbnailUrl?: string;
+      thumbnailFilePath?: string;
       has_spoiler?: boolean;
       downloadHeaders?: Record<string, string>;
       forceUpload?: boolean;
@@ -92,6 +93,9 @@ export function buildTelegramPreview(post: PreviewPost): TelegramPreview {
         : {}),
       ...(media.kind !== "photo" && media.thumbnailUrl !== undefined
         ? { thumbnailUrl: media.thumbnailUrl }
+        : {}),
+      ...(media.kind !== "photo" && media.thumbnailFilePath !== undefined
+        ? { thumbnailFilePath: media.thumbnailFilePath }
         : {}),
       ...(media.kind !== "photo" && media.allowDocumentFallback === false
         ? { allowDocumentFallback: false }

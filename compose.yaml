@@ -13,6 +13,7 @@ services:
       TGBOTNAME: ${TGBOTNAME:?TGBOTNAME is required}
       TELEGRAM_API_ROOT: http://telegram-bot-api:8081
       TELEGRAM_LOCAL_MODE: "true"
+      BILIBILI_ALLOWED_GROUP_IDS: ${BILIBILI_ALLOWED_GROUP_IDS:-}
     volumes:
       - ./data/tmp:/tmp
     networks:

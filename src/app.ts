@@ -4,6 +4,16 @@ import { autoRetry } from "@grammyjs/auto-retry";
 import { loadConfig } from "./configs/index.js";
 import { fetchTwitterThread } from "./services/fx-twitter.js";
 import {
+  cleanupStaleBilibiliTempDirs,
+  fetchBilibiliPreview,
+  releaseBilibiliTempDir,
+} from "./services/bilibili.js";
+import { extractBilibiliUrls, type BilibiliUrl } from "./libs/bilibili-url.js";
+import { ActiveBilibiliRequests } from "./libs/active-bilibili-requests.js";
+import { SerialTaskQueue } from "./libs/serial-task-queue.js";
+import { withVideoDimensions } from "./libs/telegram-video.js";
+import { buildBilibiliSendPosts } from "./libs/telegram-bilibili.js";
+import {
   buildInlineResult,
   buildAppendedMessage,
   buildTelegramPreview,
@@ -50,14 +60,55 @@ const TELEGRAM_RETRY_OPTIONS = {
 };
 const MEDIA_DOWNLOAD_TIMEOUT_MS = 30_000;
 const MEMORY_LOG_INTERVAL_MS = 60 * 60 * 1000;
+const activeBilibiliRequests = new ActiveBilibiliRequests(2);
+const bilibiliTaskQueue = new SerialTaskQueue();
 
 bot.api.config.use(autoRetry(TELEGRAM_RETRY_OPTIONS));
 
 startMemoryMetricsLogging();
+await cleanupBilibiliCache();
+const bilibiliCleanupTimer = setInterval(() => {
+  void cleanupBilibiliCache();
+}, 15 * 60_000);
+bilibiliCleanupTimer.unref();
+
+async function cleanupBilibiliCache(): Promise<void> {
+  try {
+    await cleanupStaleBilibiliTempDirs();
+  } catch (error) {
+    logger.warn({ err: error }, "Failed to clean stale Bilibili cache");
+  }
+}
 
 bot.on("message:text", (ctx) => {
   const text = ctx.message.text;
   const tweetUrls = extractTweetUrls(text);
+  for (const url of extractBilibiliUrls(text)) {
+    if (
+      config.bilibiliAllowedGroupIds !== undefined &&
+      ((ctx.chat.type !== "group" && ctx.chat.type !== "supergroup") ||
+        !config.bilibiliAllowedGroupIds.includes(ctx.chat.id))
+    ) {
+      continue;
+    }
+    const request = activeBilibiliRequests.acquire(ctx.chat.id, url);
+    if (request.kind === "duplicate") {
+      if (request.shouldNotify) {
+        void replyToSourceMessage(ctx, "该链接正在处理中，请稍候。", url.url);
+      }
+    } else if (request.kind === "full") {
+      void replyToSourceMessage(ctx, "当前任务较多，请稍后再试。", url.url);
+    } else {
+      // Queue the entire lifetime, including Telegram upload and cleanup, so
+      // queued videos never accumulate on disk. Twitter stays independent.
+      void bilibiliTaskQueue
+        .run(() => processBilibiliRequest(ctx, url))
+        .catch((error) => {
+          logger.error({ err: error }, "Bilibili task failed");
+        })
+        .finally(request.release);
+    }
+  }
   if (tweetUrls.length === 0) {
     return;
   }
@@ -69,6 +120,50 @@ bot.on("message:text", (ctx) => {
     );
   });
 });
+
+async function processBilibiliRequest(
+  ctx: Context & { message: { message_id: number } },
+  url: BilibiliUrl,
+): Promise<void> {
+  const stopChatAction = startRepeatingChatAction(
+    () => ctx.replyWithChatAction("upload_video"),
+    {
+      onError: (error) =>
+        logger.warn({ err: error }, "Bilibili chat action failed"),
+    },
+  );
+  try {
+    // Clear abandoned files before a queued download, in addition to the timer.
+    await cleanupBilibiliCache();
+    const post = await fetchBilibiliPreview(url, fetch, {
+      ...(config.bilibiliCookieFile
+        ? { cookieFile: config.bilibiliCookieFile }
+        : {}),
+      ...(config.ffmpegPath ? { ffmpegPath: config.ffmpegPath } : {}),
+      ...(config.ffprobePath ? { ffprobePath: config.ffprobePath } : {}),
+    });
+    if (post === null) {
+      await replyToSourceMessage(ctx, `无法解析：${url.url}`, url.url);
+      return;
+    }
+    try {
+      let replyTo = ctx.message.message_id;
+      for (const part of buildBilibiliSendPosts(post)) {
+        replyTo = (await sendPreview(ctx, part, replyTo)).replyMessageId;
+      }
+    } finally {
+      await cleanupPreviewFiles(post);
+    }
+  } catch (error) {
+    logger.warn(
+      { err: error, sourceUrl: url.url },
+      "Failed to process Bilibili video",
+    );
+    await replyToSourceMessage(ctx, `读取失败：${url.url}`, url.url);
+  } finally {
+    stopChatAction();
+  }
+}
 
 async function processMessageText(
   ctx: Context & { message: { message_id: number } },
@@ -406,26 +501,6 @@ async function sendSingleMedia(
       }
     }
   }
-}
-
-function withVideoDimensions(
-  media: TelegramMediaGroupItem,
-  options: Record<string, unknown>,
-): Record<string, unknown> {
-  if (media.type !== "video") {
-    return options;
-  }
-
-  return {
-    ...options,
-    ...(media.width !== undefined ? { width: media.width } : {}),
-    ...(media.height !== undefined ? { height: media.height } : {}),
-    ...(media.duration !== undefined ? { duration: media.duration } : {}),
-    ...(media.supportsStreaming === true ? { supports_streaming: true } : {}),
-    ...(media.thumbnailUrl !== undefined
-      ? { cover: media.thumbnailUrl.replace(/^http:/, "https:") }
-      : {}),
-  };
 }
 
 async function sendSingleUploadedMedia(
@@ -810,7 +885,11 @@ async function editSentMessage(
 async function cleanupPreviewFiles(post: PreviewPost): Promise<void> {
   for (const cleanupPath of post.cleanupPaths ?? []) {
     try {
-      await rm(cleanupPath, { recursive: true, force: true });
+      if (post.url.startsWith("https://www.bilibili.com/video/")) {
+        await releaseBilibiliTempDir(cleanupPath);
+      } else {
+        await rm(cleanupPath, { recursive: true, force: true });
+      }
     } catch (error) {
       logger.warn(
         { err: error, cleanupPath, postUrl: post.url },

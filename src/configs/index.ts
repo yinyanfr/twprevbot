@@ -5,6 +5,10 @@ export type AppConfig = {
   botName: string;
   telegramApiRoot?: string;
   telegramLocalMode: boolean;
+  bilibiliCookieFile?: string;
+  bilibiliAllowedGroupIds?: number[];
+  ffmpegPath?: string;
+  ffprobePath?: string;
 };
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
@@ -26,6 +30,27 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     throw new Error("TELEGRAM_LOCAL_MODE requires TELEGRAM_API_ROOT");
   }
 
+  const groupIds = env.BILIBILI_ALLOWED_GROUP_IDS?.trim();
+  const bilibiliAllowedGroupIds = groupIds
+    ? [
+        ...new Set(
+          groupIds.split(/[,\s]+/).map((id) => {
+            const value = Number(id);
+            if (
+              !/^-\d+$/.test(id) ||
+              !Number.isSafeInteger(value) ||
+              value >= 0
+            ) {
+              throw new Error(
+                "BILIBILI_ALLOWED_GROUP_IDS must contain negative integer group IDs separated by commas or whitespace",
+              );
+            }
+            return value;
+          }),
+        ),
+      ]
+    : undefined;
+
   return {
     botToken,
     botName,
@@ -33,5 +58,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       ? { telegramApiRoot: telegramApiRoot.replace(/\/$/, "") }
       : {}),
     telegramLocalMode,
+    ...(bilibiliAllowedGroupIds ? { bilibiliAllowedGroupIds } : {}),
+    ...(env.BILIBILI_COOKIE_FILE?.trim()
+      ? { bilibiliCookieFile: env.BILIBILI_COOKIE_FILE.trim() }
+      : {}),
+    ...(env.FFMPEG_PATH?.trim() ? { ffmpegPath: env.FFMPEG_PATH.trim() } : {}),
+    ...(env.FFPROBE_PATH?.trim()
+      ? { ffprobePath: env.FFPROBE_PATH.trim() }
+      : {}),
   };
 }

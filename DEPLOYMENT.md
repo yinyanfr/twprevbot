@@ -92,14 +92,34 @@ logs `Bot started`, and the configured Bot API answers `getMe` successfully.
 Do not print tokens, webhook secrets or cookie contents during checks.
 Stopping or updating this project no longer stops the shared API.
 
-Twitter/X previews with more than 4 photos use native rich-message slideshows.
-Other previews still use albums. Do not send real-chat tests without choosing
-a test target. Bilibili handling, startup cleanup and cookie mounts are disabled;
-standalone code/tests remain. The image retains yt-dlp for the unwired YouTube service.
+Photo-only Twitter/X previews with more than 4 photos use native rich-message
+slideshows. Previews containing any video or animation use the existing
+album/single media path regardless of count. Do not send real-chat tests without choosing
+a test target. Bilibili chat handling is enabled with anonymous WBI playback;
+no cookie mount is required. The image includes FFmpeg/FFprobe and retains
+yt-dlp for the unwired YouTube service.
 
 For Bilibili cleanup, inspect only immediate child directories matching
 `data/tmp/twprevbot-bilibili-*`. Do not delete the directory itself, Node compile
-cache, cookies or Telegram API state. Inspection on 2026-12-09 found no matches.
+cache, cookies or Telegram API state. The bot removes abandoned directories older
+than 6 hours at startup, before queued tasks, and every 15 minutes. Active
+download/merge/upload directories are protected until upload finishes. Successful
+and failed tasks remove their own files immediately.
+
+Bilibili has no application-level duration, resolution, bitrate or size cap.
+Disk safety is separate: keep at least 512 MiB free and allow space for both
+downloaded tracks and the remuxed MP4. Downloads and merging monitor free space.
+The shared Bot API may retain its own copies; its persistent sessions/files are
+not this bot's cache and must not be deleted by this cleanup.
+
+Before deployment, check free space on the filesystem backing `data/tmp` and
+the shared API data. Verify portrait/landscape previews, rotation and thumbnails
+in a chosen test chat, not only playback. The reported regression URLs are:
+
+- `https://b23.tv/YZgi4J2`
+- `https://www.bilibili.com/video/BV1JPCVzFEYP`
+- `https://www.bilibili.com/video/BV1tMsb6oEMd`
+- `https://b23.tv/K3OSIW0`
 
 ## Returning to the public API
 
