@@ -19,7 +19,153 @@ Built with [grammy](https://grammy.dev), `@grammyjs/auto-retry`, and [FxTwitter 
 - Inline mode: type `@twprevbot <link>` in any chat to send a preview on your behalf
 - Bilibili BV/av/b23 video previews with anonymous WBI playback, automatic CDN fallback and stream-copy MP4 preparation (no video transcoding)
 
-## Setup
+## Docker (recommended)
+
+Published images are available at
+[`ghcr.io/yinyanfr/twprevbot`](https://github.com/yinyanfr/twprevbot/pkgs/container/twprevbot)
+for **AMD64 and ARM64**. Docker selects the host architecture automatically.
+Use `:0.1.0` for a specific release or `:latest` to follow stable releases.
+The image includes Node.js, FFmpeg, FFprobe and yt-dlp; no source checkout or
+host media tools are needed.
+
+Create a bot through [@BotFather](https://t.me/BotFather), obtain its token and
+username (without `@`), and disable privacy mode with `/setprivacy` if it should
+read ordinary links in groups. Enable `/setinline` for inline previews.
+Run only one polling instance per bot token.
+
+```bash
+docker run -d \
+  --name twprevbot \
+  --restart unless-stopped \
+  --init \
+  -e TGBOTKEY="REPLACE_WITH_BOT_TOKEN" \
+  -e TGBOTNAME="REPLACE_WITH_BOT_USERNAME" \
+  -e TELEGRAM_API_ROOT="https://api.telegram.org" \
+  -e TELEGRAM_LOCAL_MODE="false" \
+  -e BILIBILI_ALLOWED_GROUP_IDS="" \
+  --mount type=volume,source=twprevbot-tmp,target=/tmp \
+  ghcr.io/yinyanfr/twprevbot:0.1.0
+
+docker logs --tail=100 -f twprevbot
+```
+
+Replace the credential placeholders before running. Empty
+`BILIBILI_ALLOWED_GROUP_IDS` enables Bilibili in all chats; for example,
+`"-1001234567890,-1009876543210"` limits it to those groups.
+Keep credentials private; shell commands can remain in your shell history.
+
+### Docker Compose
+
+Save the following as `compose.yaml` in a new directory and replace the two
+credential placeholders. All configuration is in YAML; no shell `export` or
+`.env` file is required. The same example is provided as
+[`compose.ghcr.yaml`](compose.ghcr.yaml).
+
+```yaml
+name: twprevbot
+
+services:
+  bot:
+    image: ghcr.io/yinyanfr/twprevbot:0.1.0
+    restart: unless-stopped
+    init: true
+    environment:
+      TGBOTKEY: "REPLACE_WITH_BOT_TOKEN"
+      TGBOTNAME: "REPLACE_WITH_BOT_USERNAME"
+      TELEGRAM_API_ROOT: "https://api.telegram.org"
+      TELEGRAM_LOCAL_MODE: "false"
+      # Empty allows Bilibili in all chats; otherwise only these groups.
+      BILIBILI_ALLOWED_GROUP_IDS: ""
+    volumes:
+      - bot-tmp:/tmp
+
+volumes:
+  bot-tmp:
+```
+
+```bash
+chmod 600 compose.yaml
+docker compose pull
+docker compose up -d
+docker compose logs --tail=100 -f bot
+```
+
+When using the example directly from a source checkout, use
+`docker compose -f compose.ghcr.yaml ...` for each command. The repository's
+default `compose.yaml` is a **different, production-specific source-build**
+configuration; it requires an existing local Bot API and external network.
+
+To update, change the image tag in YAML to the desired version, then run
+`docker compose pull && docker compose up -d`. With `:latest`, the same commands
+pick up a new stable image. To roll back, set the previous version tag and run
+them again. Stop with `docker compose down`; avoid `down -v` unless you intend
+to delete the bot's temporary-file volume. Never run both the `docker run`
+and Compose examples with the same token.
+
+### Telegram API and storage
+
+The examples use the public Telegram Bot API. Native slideshows require Bot API
+10.2+ and a compatible Telegram client. Public-API uploads are subject to
+Telegram's file-size limits (normally 50 MB for video); larger Bilibili uploads
+require a self-hosted Bot API in local mode. The bot itself does not impose a
+duration, quality or estimated-file-size selection limit.
+
+For an **already running** self-hosted API reachable on Docker network
+`telegram-api`, change the bot's Compose configuration as follows (retain the
+other environment entries and volume from above):
+
+```yaml
+services:
+  bot:
+    environment:
+      TGBOTKEY: "REPLACE_WITH_BOT_TOKEN"
+      TGBOTNAME: "REPLACE_WITH_BOT_USERNAME"
+      TELEGRAM_API_ROOT: "http://telegram-bot-api:8081"
+      TELEGRAM_LOCAL_MODE: "true"
+      BILIBILI_ALLOWED_GROUP_IDS: "-1001234567890,-1009876543210"
+    networks:
+      - telegram-api
+
+networks:
+  telegram-api:
+    external: true
+```
+
+This is a modification of the complete example, not a standalone Compose file.
+The API must have the network alias `telegram-bot-api`; do not publish its
+unauthenticated HTTP port publicly. For `docker run`, use
+`--network telegram-api` and the same API environment values.
+When first switching from the public API, stop the bot and call public-API
+`logOut` before starting it against the local server; see
+[DEPLOYMENT.md](DEPLOYMENT.md) for migration and shared-server precautions.
+The bot does not need Telegram's API data volume mounted.
+
+Keep sufficient disk space for downloaded tracks plus the final MP4, with at
+least 512 MiB reserved. The `/tmp` volume holds this bot's temporary media,
+not shared Bot API sessions. Bilibili task files are deleted after success or
+failure; stale inactive directories older than 6 hours are cleaned periodically.
+
+## Configuration
+
+| Variable                     | Default / requirement                                                               |
+| ---------------------------- | ----------------------------------------------------------------------------------- |
+| `TGBOTKEY`                   | Required BotFather token                                                            |
+| `TGBOTNAME`                  | Required bot username, without `@`                                                  |
+| `TELEGRAM_API_ROOT`          | `https://api.telegram.org` when unset                                               |
+| `TELEGRAM_LOCAL_MODE`        | `false`; set `"true"` only with a configured self-hosted API root                   |
+| `BILIBILI_ALLOWED_GROUP_IDS` | Empty: all chats; comma/whitespace-separated negative group IDs: only listed groups |
+| `BILIBILI_COOKIE_FILE`       | Optional in-container path to a Netscape cookie file; anonymous playback by default |
+| `FFMPEG_PATH`                | `ffmpeg`                                                                            |
+| `FFPROBE_PATH`               | `ffprobe`                                                                           |
+
+Quote environment values in Compose, particularly booleans and IDs.
+Invalid allowlist IDs fail startup rather than silently permitting all chats.
+If optional cookies are needed, mount a private cookie file read-only and set
+`BILIBILI_COOKIE_FILE` to its container path. Cookies are never sent to CDN hosts.
+`TELEGRAM_API_ID` / `TELEGRAM_API_HASH` belong to a separately managed local
+Bot API server, not this bot.
+
+## Setup from source
 
 ```bash
 git clone https://github.com/yinyanfr/twprevbot.git
@@ -27,6 +173,7 @@ cd twprevbot
 npm ci
 ```
 
+Requires Node.js 22 and, for Bilibili media, `ffmpeg` / `ffprobe` on `PATH`.
 Copy `.env.example` to `.env` and fill in your bot credentials:
 
 ```env
@@ -51,8 +198,8 @@ slideshow, not a button-based pagination workaround. All 20 photos fit in one
 message. Previews containing any video or animation use the existing album/single
 media path regardless of count, preserving order and separating GIF documents.
 This uses Bot API 10.2+ and requires a compatible
-Telegram client. The independent shared API stack runs Bot API 10.5;
-this project's Compose runs only the bot and joins the `telegram-api` network.
+Telegram client. The production-specific shared API stack runs Bot API 10.5;
+the repository's default Compose runs only the bot and joins `telegram-api`.
 
 Other previews use ordinary albums (2–10 media), with trailing single items
 sent separately. Media order, spoilers, and alt-text numbering are preserved. Further
@@ -75,10 +222,13 @@ Production uses Docker Compose and the local Telegram Bot API; see
   groups (including supergroups), e.g. `-1001234567890,-1009876543210`.
   Separate IDs with commas or whitespace. Unset/empty allows all chats as before;
   when configured, other chats (including private chats) are silently skipped.
-  Twitter/X is unaffected. Docker Compose forwards this variable from `.env`;
-  restart/recreate the bot after changing it.
+  Twitter/X is unaffected. Set it in the Compose `environment` section above,
+  or in `.env` for source runs and the production-specific default Compose;
+  recreate the bot after changing it.
 - Anonymous native Web/WBI playback is the default. WBI keys are cached and
   refreshed once on signature rejection; risk-control responses trigger a cooldown.
+- If risk control blocks the legacy video-detail API, try signed WBI details
+  once before failing. Deleted/private videos do not trigger this fallback.
 - Request the available qualities without duration, resolution, bitrate or
   estimated-size filters. H.264/AAC is preferred for Telegram compatibility,
   but other returned video codecs and silent videos are not excluded.
@@ -124,18 +274,64 @@ Inline mode must be enabled in [@BotFather](https://t.me/BotFather) with `/setin
 
 ## Scripts
 
-| Command                | Description                 |
-| ---------------------- | --------------------------- |
-| `npm run build`        | Compile TypeScript          |
-| `npm run typecheck`    | Type-check without emitting |
-| `npm run lint`         | Lint with ESLint            |
-| `npm run format`       | Format with Prettier        |
-| `npm run format:check` | Check formatting            |
-| `npm test`             | Build then run node:test    |
+| Command                | Description                                    |
+| ---------------------- | ---------------------------------------------- |
+| `npm run build`        | Compile TypeScript                             |
+| `npm run typecheck`    | Type-check without emitting                    |
+| `npm run lint`         | Lint with ESLint                               |
+| `npm run format`       | Format with Prettier                           |
+| `npm run format:check` | Check formatting                               |
+| `npm test`             | Build then run node:test                       |
+| `npm run test:release` | Test release metadata and changelog extraction |
 
 Before deployment, run `npm ci`, `npm audit`, and `npm audit --omit=dev`, then
 the checks above. Commit both `package.json` and `package-lock.json` for
 reproducible production installs. See [CHANGELOG.md](CHANGELOG.md) for changes.
+
+## Releases and GHCR publishing
+
+[`.github/workflows/release.yml`](.github/workflows/release.yml) runs on pushes
+to **`main`**. It compares the package version at the push's previous commit
+with the new commit, including multi-commit pushes. If unchanged, it skips
+the image build and Release. A first push creating `main` has no previous
+version and is treated as a new release.
+
+To publish:
+
+1. Update `package.json` and `package-lock.json` to the same version, e.g.
+   `npm version 0.1.1 --no-git-tag-version`.
+2. Add a detailed `## [0.1.1] - YYYY-MM-DD` section to `CHANGELOG.md`, with
+   `### Added`, `### Changed`, `### Fixed`, or other relevant subsections.
+   Include compatibility changes, configuration changes and migration steps.
+3. Push/merge the version bump and changelog together to `main`.
+
+Versions must be SemVer without `+build` metadata, which Docker tags do not
+support. Missing/empty/duplicate changelog entries or mismatched lockfile
+versions fail the workflow. Type checks, lint, formatting and all tests must
+pass before publishing.
+
+The workflow uses the repository's `GITHUB_TOKEN` with `packages: write` and
+`contents: write`; no registry password or personal token is required for
+publishing to this repository's GHCR package. Repository/organization policies
+must allow these permissions. After the first publication, set the GHCR
+package's visibility to **Public** to allow the unauthenticated pulls shown
+above; private packages require `docker login ghcr.io` with read-package access.
+
+It publishes a single multi-platform image tagged `:0.1.0` and, for stable
+releases, `:latest`. It then creates the `v0.1.0` Git tag and GitHub Release at
+the exact pushed commit. Release notes contain the corresponding changelog
+section, image/platform information and manifest digest. Prereleases such as
+`0.2.0-rc.1` get their own image tag and a GitHub prerelease, but do not move
+`:latest`. Historical date-only changelog sections are retained but not included
+in a new version's Release.
+
+If publishing fails, rerun the failed workflow after addressing the cause:
+the same-commit release can be updated on rerun, but an existing version tag
+pointing to another commit is rejected. Never reuse a released version for
+different code. Image publication and GitHub Release creation are sequential,
+not transactional; a Release API failure can leave the image already published.
+This workflow does **not** update any running deployment or change the existing
+`yt`-branch production server.
 
 ## Architecture
 

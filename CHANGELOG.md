@@ -1,6 +1,34 @@
 # Changelog
 
-## 2026-12-11
+## [0.1.0] - 2026-12-11
+
+### Added
+
+- Publish `ghcr.io/yinyanfr/twprevbot` images for `linux/amd64` and `linux/arm64`.
+  Versioned tags and the stable `latest` channel include Node.js, FFmpeg,
+  FFprobe and yt-dlp; no host Node.js or media-tool installation is required.
+- Automatically build and publish images when a push to `main` changes the
+  package version. Run type checks, lint, formatting and tests before publishing;
+  create the matching GitHub Release from this version's changelog after the
+  multi-platform image is pushed successfully.
+- Document Docker and Docker Compose installation with credentials and optional
+  Bilibili group restrictions configured directly in Compose YAML.
+- Support Twitter/X chat and inline previews with full thread reply chains,
+  author links, HTML text, image alt text and sensitive-media spoilers.
+- Preserve up to 20 media per tweet. Photo-only previews with more than 4 photos
+  use native slideshows; other previews use ordered albums of at most 10 items,
+  with separate GIF documents and trailing singletons.
+- Allow Bilibili chat previews to be restricted to multiple group/supergroup IDs
+  through `BILIBILI_ALLOWED_GROUP_IDS`. Empty/unset allows all chats; configured
+  lists silently exclude other chats without affecting Twitter/X.
+
+### Changed
+
+- Set the package version to `0.1.0` for the first container release.
+- Keep public-API GHCR examples separate from the repository's source-build
+  production Compose stack, which uses an independently managed local Bot API.
+- Cache anonymous Bilibili WBI signing keys, refresh once on signature rejection,
+  and use a cooldown for playback risk-control responses.
 
 ### Fixed
 

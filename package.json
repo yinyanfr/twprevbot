@@ -1,7 +1,7 @@
 {
   "name": "twprevbot",
-  "version": "0.0.1",
-  "description": "telegram twitter preview bot",
+  "version": "0.1.0",
+  "description": "Telegram rich previews for Twitter/X and Bilibili",
   "homepage": "https://github.com/yinyanfr/twprevbot#readme",
   "bugs": {
     "url": "https://github.com/yinyanfr/twprevbot/issues"
@@ -20,7 +20,8 @@
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "test": "npm run build && node --test \"dist/**/*.test.js\"",
+    "test": "npm run build && node --test \"dist/**/*.test.js\" && npm run test:release",
+    "test:release": "node --test \".github/scripts/*.test.mjs\"",
     "prepare": "husky"
   },
   "lint-staged": {

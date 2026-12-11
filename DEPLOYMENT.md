@@ -1,5 +1,39 @@
 # Docker Deployment
 
+## Published GHCR images
+
+For a new installation, use `ghcr.io/yinyanfr/twprevbot:0.1.0` (AMD64/ARM64)
+instead of building from source. The complete `docker run` command and Compose
+YAML, with environment variables configured directly in YAML, are in
+[README.md](README.md#docker-recommended). `compose.ghcr.yaml` is the ready-to-edit
+public-API example:
+
+```bash
+# Edit compose.ghcr.yaml first: replace the bot token and username placeholders.
+chmod 600 compose.ghcr.yaml
+docker compose -f compose.ghcr.yaml pull
+docker compose -f compose.ghcr.yaml up -d
+docker compose -f compose.ghcr.yaml logs --tail=100 bot
+```
+
+Do not start this example alongside an existing instance using the same bot
+token. Its default API is public; a bot already migrated to a local API must
+retain its local API settings/network instead of switching back implicitly.
+Version tags are recommended for reproducible updates and rollbacks; `latest`
+follows stable releases. When updating a versioned deployment, edit the tag,
+then repeat `pull` and `up -d`. No image build is necessary.
+
+The release workflow publishes on **`main` only when the package version changes**.
+Its notes come from the matching version section in `CHANGELOG.md`; see
+[release instructions](README.md#releases-and-ghcr-publishing).
+Publication does not deploy or migrate the production server described below.
+
+## Existing source-build production deployment
+
+The following sections document the existing deployment, not prerequisites for
+the GHCR public-API example. Keep this topology unchanged unless explicitly
+planning a migration to published images.
+
 The production checkout lives at `/etc/docker/containers/twprevbot`.
 Its Compose project runs only the bot. The shared local Telegram Bot API runs
 independently in `/etc/docker/containers/telegram-bot-api`.
@@ -120,6 +154,7 @@ in a chosen test chat, not only playback. The reported regression URLs are:
 - `https://www.bilibili.com/video/BV1JPCVzFEYP`
 - `https://www.bilibili.com/video/BV1tMsb6oEMd`
 - `https://b23.tv/K3OSIW0`
+- `https://b23.tv/UIAo01m` (legacy-detail HTTP 412 / signed WBI fallback)
 
 ## Returning to the public API
 

@@ -15,7 +15,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ["eslint.config.mjs"],
+    files: ["eslint.config.mjs", ".github/scripts/*.mjs"],
     extends: [tseslint.configs.disableTypeChecked],
   },
   {

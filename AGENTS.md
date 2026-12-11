@@ -10,6 +10,7 @@ npm run format:check  # prettier check
 npm test              # build then run node:test on dist/
 node dist/app.js      # run
 docker compose up -d --build # production runtime (no PM2)
+npm run test:release  # release metadata/changelog tests (also in npm test)
 ```
 
 ## Architecture
@@ -57,6 +58,12 @@ docker compose up -d --build # production runtime (no PM2)
   API stack and persistent data live in `/etc/docker/containers/telegram-bot-api`;
   API restarts affect nyarbot and keepy too.
 - Tests in `src/tests/` (`*.test.ts`) use `node:test` + `node:assert/strict`. Run via `npm test`.
+- `.github/workflows/release.yml` publishes AMD64/ARM64 GHCR images and GitHub
+  Releases on `main` pushes that change `package.json`'s version. Keep both
+  package versions in `package-lock.json` synchronized and add detailed notes
+  under `## [VERSION] - YYYY-MM-DD` in `CHANGELOG.md`. Release helper tests live
+  in `.github/scripts/`. `compose.ghcr.yaml` is the public-API published-image
+  example; do not confuse it with the existing production `compose.yaml`.
 
 ## Environment
 
