@@ -1,0 +1,19 @@
+name: twprevbot
+
+services:
+  bot:
+    image: ghcr.io/yinyanfr/twprevbot:0.1.0
+    restart: unless-stopped
+    init: true
+    environment:
+      TGBOTKEY: "REPLACE_WITH_BOT_TOKEN"
+      TGBOTNAME: "REPLACE_WITH_BOT_USERNAME"
+      TELEGRAM_API_ROOT: "https://api.telegram.org"
+      TELEGRAM_LOCAL_MODE: "false"
+      # Empty allows Bilibili in all chats; otherwise only these groups.
+      BILIBILI_ALLOWED_GROUP_IDS: ""
+    volumes:
+      - bot-tmp:/tmp
+
+volumes:
+  bot-tmp:

@@ -16,15 +16,24 @@ export type PreviewMedia =
       spoiler?: boolean;
       downloadHeaders?: Record<string, string>;
       forceUpload?: boolean;
+      localFilePath?: string;
     }
   | {
       kind: "video" | "animation";
       url: string;
       altText?: string;
       thumbnailUrl?: string;
+      thumbnailFilePath?: string;
+      width?: number;
+      height?: number;
+      duration?: number;
+      supportsStreaming?: boolean;
       spoiler?: boolean;
       downloadHeaders?: Record<string, string>;
       forceUpload?: boolean;
+      localFilePath?: string;
+      allowDocumentFallback?: boolean;
+      preserveHtmlCaption?: boolean;
     };
 
 export type PreviewPost = {
@@ -33,6 +42,7 @@ export type PreviewPost = {
   authorName: string;
   text: string;
   media: PreviewMedia[];
+  cleanupPaths?: string[];
 };
 
 export function normalizeThreadResponse(
