@@ -1,6 +1,6 @@
 {
   "name": "twprevbot",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Telegram rich previews for Twitter/X and Bilibili",
   "homepage": "https://github.com/yinyanfr/twprevbot#readme",
   "bugs": {

@@ -2,12 +2,21 @@
 
 ## Unreleased
 
+## [0.1.1] - 2026-12-12
+
 ### Added
 
 - Accept `m.bilibili.com/video/` links like desktop video links, including
   BV/av IDs and page selection.
 - Resolve `bili2233.cn` short links, including redirects through `b23.tv`, while
   retaining the bounded redirect chain and explicit destination-host allowlist.
+
+### Fixed
+
+- Recognize mobile BV/av video URLs and preserve their requested page selection
+  when preparing Bilibili previews.
+- Cover mobile URLs, cross-domain short-link redirects and lookalike-host
+  rejection with regression tests.
 
 ## [0.1.0] - 2026-12-11
 
