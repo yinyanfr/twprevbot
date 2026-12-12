@@ -3,6 +3,7 @@ import { readFile, rm, stat, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { logger } from "../libs/logger.js";
 import {
+  isBilibiliShortHost,
   parseBilibiliVideoUrl,
   type BilibiliUrl,
 } from "../libs/bilibili-url.js";
@@ -483,7 +484,7 @@ export async function resolveBilibiliUrl(
       return null;
     const direct = parseBilibiliVideoUrl(target.href);
     if (direct !== null) return direct;
-    if (target.hostname !== "b23.tv") return null;
+    if (!isBilibiliShortHost(target.hostname)) return null;
     url = target.href;
   }
   return null;

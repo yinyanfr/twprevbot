@@ -12,9 +12,9 @@ export type BilibiliUrl =
     };
 
 const BILIBILI_DIRECT_URL_PATTERN =
-  /https?:\/\/(?:www\.)?bilibili\.com\/video\/(BV[0-9A-Za-z]+|av\d+)(?:[^\s]*)?/gi;
+  /https?:\/\/(?:(?:www|m)\.)?bilibili\.com\/video\/(BV[0-9A-Za-z]+|av\d+)(?:[^\s]*)?/gi;
 const BILIBILI_SHORT_URL_PATTERN =
-  /https?:\/\/b23\.tv\/([0-9A-Za-z]+)(?:[^\s]*)?/gi;
+  /https?:\/\/(?:b23\.tv|bili2233\.cn)\/([0-9A-Za-z]+)(?:[^\s]*)?/gi;
 
 export function extractBilibiliUrls(text: string): BilibiliUrl[] {
   const results: Array<{ index: number; value: BilibiliUrl }> = [];
@@ -94,7 +94,15 @@ export function parseBilibiliVideoUrl(
 }
 
 function isBilibiliVideoHost(hostname: string): boolean {
-  return hostname === "bilibili.com" || hostname === "www.bilibili.com";
+  return (
+    hostname === "bilibili.com" ||
+    hostname === "www.bilibili.com" ||
+    hostname === "m.bilibili.com"
+  );
+}
+
+export function isBilibiliShortHost(hostname: string): boolean {
+  return hostname === "b23.tv" || hostname === "bili2233.cn";
 }
 
 function trimTrailingUrlPunctuation(url: string): string {

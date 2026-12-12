@@ -78,3 +78,37 @@ test("parses direct bilibili video url with canonical path", () => {
     },
   );
 });
+
+test("extracts mobile video and bili2233 short links in message order", () => {
+  assert.deepEqual(
+    extractBilibiliUrls(
+      "https://bili2233.cn/JZIihw0?share_source=COPY https://m.bilibili.com/video/BV1bSWe6gECp?p=2 https://bili2233.cn/JZIihw0.",
+    ),
+    [
+      { kind: "short", url: "https://bili2233.cn/JZIihw0" },
+      {
+        kind: "direct",
+        url: "https://m.bilibili.com/video/BV1bSWe6gECp/",
+        page: 2,
+        bvid: "BV1bSWe6gECp",
+      },
+    ],
+  );
+  assert.equal(
+    parseBilibiliVideoUrl("https://m.bilibili.com/video/av170001?p=3")?.aid,
+    "170001",
+  );
+});
+
+test("rejects lookalike mobile and short-link hosts", () => {
+  assert.deepEqual(
+    extractBilibiliUrls(
+      "https://m.bilibili.com.evil.example/video/BV1test https://bili2233.cn.evil.example/JZIihw0 https://fakebili2233.cn/JZIihw0",
+    ),
+    [],
+  );
+  assert.equal(
+    parseBilibiliVideoUrl("https://m.bilibili.com.evil.example/video/BV1test"),
+    null,
+  );
+});

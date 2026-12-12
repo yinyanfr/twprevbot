@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Accept `m.bilibili.com/video/` links like desktop video links, including
+  BV/av IDs and page selection.
+- Resolve `bili2233.cn` short links, including redirects through `b23.tv`, while
+  retaining the bounded redirect chain and explicit destination-host allowlist.
+
 ## [0.1.0] - 2026-12-11
 
 ### Added
