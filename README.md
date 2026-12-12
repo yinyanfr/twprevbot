@@ -17,7 +17,7 @@ Built with [grammy](https://grammy.dev), `@grammyjs/auto-retry`, and [FxTwitter 
 - Sensitive/NSFW media marked with Telegram spoiler animation
 - Uses Telegram HTML formatting with plain-text fallback
 - Inline mode: type `@twprevbot <link>` in any chat to send a preview on your behalf
-- Bilibili BV/av/b23 video previews with anonymous WBI playback, automatic CDN fallback and stream-copy MP4 preparation (no video transcoding)
+- Bilibili BV/av video previews (including `m.bilibili.com`, `b23.tv` and `bili2233.cn` links) with anonymous WBI playback, automatic CDN fallback and stream-copy MP4 preparation (no video transcoding)
 
 ## Docker (recommended)
 

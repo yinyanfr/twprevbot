@@ -560,6 +560,8 @@ test("short links follow bounded trusted redirect chains, preserve p, and retry 
   assert.equal(requests, 3);
   for (const location of [
     "https://evil.example/video/BV1",
+    "https://bili2233.cn.evil.example/test",
+    "https://m.bilibili.com.evil.example/video/BV1test",
     "https://www.bilibili.com/bangumi/play/ep1",
     "file:///etc/passwd",
   ]) {
@@ -586,4 +588,49 @@ test("short links follow bounded trusted redirect chains, preserve p, and retry 
     null,
   );
   assert.equal(requests, 4);
+});
+
+test("bili2233 short links resolve directly or through b23 to mobile videos", async () => {
+  for (const intermediate of [false, true]) {
+    const visited: string[] = [];
+    const result = await resolveBilibiliUrl(
+      { kind: "short", url: "https://bili2233.cn/JZIihw0" },
+      async (url, init) => {
+        visited.push(String(url));
+        assert.equal(init?.redirect, "manual");
+        return new Response(null, {
+          status: 302,
+          headers: {
+            location:
+              intermediate && visited.length === 1
+                ? "https://b23.tv/next"
+                : "https://m.bilibili.com/video/BV1bSWe6gECp?p=2",
+          },
+        });
+      },
+    );
+    assert.equal(result?.bvid, "BV1bSWe6gECp");
+    assert.equal(result?.page, 2);
+    assert.equal(visited.length, intermediate ? 2 : 1);
+  }
+});
+
+test("b23 redirects may pass through bili2233", async () => {
+  let requests = 0;
+  const result = await resolveBilibiliUrl(
+    { kind: "short", url: "https://b23.tv/test" },
+    async () =>
+      new Response(null, {
+        status: 302,
+        headers: {
+          location:
+            ++requests === 1
+              ? "https://bili2233.cn/JZIihw0"
+              : `${source.url}?p=3`,
+        },
+      }),
+  );
+  assert.equal(result?.bvid, source.bvid);
+  assert.equal(result?.page, 3);
+  assert.equal(requests, 2);
 });
